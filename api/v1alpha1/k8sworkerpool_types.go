@@ -794,6 +794,12 @@ type CapacityStatus struct {
 	// what makes "refresh after a scale completed" decidable.
 	// +optional
 	ObservedReplicas int32 `json:"observedReplicas,omitempty"`
+	// ObservedChangedAt is when the worker count last moved. The platform books
+	// a deleted or created VM with a delay, so a snapshot taken in the same
+	// pass can still describe the previous size; the controller retakes it at
+	// fixed marks from here instead of waiting the whole TTL.
+	// +optional
+	ObservedChangedAt *metav1.Time `json:"observedChangedAt,omitempty"`
 }
 
 // DatastoreCapacity is one datastore of the scope, in the same units as the

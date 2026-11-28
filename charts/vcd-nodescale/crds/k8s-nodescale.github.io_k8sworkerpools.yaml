@@ -872,6 +872,14 @@ spec:
                     description: MemoryMB is the same pair for memory.
                     format: int64
                     type: integer
+                  observedChangedAt:
+                    description: |-
+                      ObservedChangedAt is when the worker count last moved. The platform books
+                      a deleted or created VM with a delay, so a snapshot taken in the same
+                      pass can still describe the previous size; the controller retakes it at
+                      fixed marks from here instead of waiting the whole TTL.
+                    format: date-time
+                    type: string
                   observedReplicas:
                     description: |-
                       ObservedReplicas is the pool size the snapshot was taken at, which is

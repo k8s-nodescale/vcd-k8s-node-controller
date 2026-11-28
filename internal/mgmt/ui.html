@@ -186,6 +186,8 @@
             white-space: nowrap; }
   .caprow .dbar { flex: 1 1 auto; min-width: 60px; }
   .capnum { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  /* a snapshot old enough that the platform may have moved under it */
+  .capnum.stale { color: var(--warn); }
   .capnote { font-size: 11px; color: var(--muted); margin-top: 2px; }
   .capnote.warn { color: var(--warn); }
   /* a note that explains a bar starts under the bar, not under its label */
@@ -1340,12 +1342,31 @@
     }
     if (fit == null) { return ""; }
     var s = '<div class="fitline"><span>FITS <b>' + fit + "</b> MORE WORKER" + (fit === 1 ? "" : "S") +
-      " \u00b7 limited by <span class=\"bind\">" + esc(bind.key) + "</span> " +
+      " \u00b7 limited by <span class=\"bind\">" + esc(bind.key) + "</span>" + snapAge(c) + " " +
       '<button class="info sm qbtn" type="button" id="fitq" title="how the number is computed">?</button></span>';
     s += fitControls(c, true);
     s += "</div>";
     if (state.fitOpen) { s += fitBox(dims, fit, c); }
     return s;
+  }
+
+  // snapAge is how old the numbers are. The platform reports its used figure
+  // with a delay after a scale step, and the controller retakes the snapshot on
+  // a schedule, so the age belongs to the answer: a FITS from four minutes ago
+  // is not today's. From two minutes on it is painted as a warning and points
+  // at the refresh button under the bars.
+  function snapAge(c) {
+    if (!c || !c.at) { return ""; }
+    var t = new Date(c.at);
+    var mins = Math.floor((Date.now() - t.getTime()) / 60000);
+    var hhmm = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    var label = "as of " + hhmm + (mins >= 1 ? " (" + mins + " min)" : "");
+    var tip = "capacity snapshot taken at " + t.toLocaleTimeString();
+    if (mins >= 2) {
+      tip += " - the platform's used figure lags a scale; press refresh under the bars to read it now";
+    }
+    return ' <span class="capnum age' + (mins >= 2 ? " stale" : "") + '" title="' + esc(tip) +
+      '">\u00b7 ' + esc(label) + "</span>";
   }
 
   // preflightSwitch is the operator's deliberate choice to keep the capacity

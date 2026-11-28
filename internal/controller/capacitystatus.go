@@ -24,6 +24,16 @@ import (
 // round trip.
 const capacityStatusTTL = 10 * time.Minute
 
+// The two extra reads after the worker count changed. A platform books a
+// deleted or created VM with a delay, so the snapshot taken in the same pass
+// often still describes the previous size - and the page would show that stale
+// FITS for the whole TTL. One read a minute after the change and one three
+// minutes after it catch the platform up without polling the vDC.
+const (
+	capacitySettleFirst = 60 * time.Second
+	capacitySettleLast  = 3 * time.Minute
+)
+
 // podsPerNode is what a kubelet is configured for by default and what the pod
 // network has to be able to address: node count times this is the floor a pod
 // CIDR must cover, and one more node costs another slice of it.
@@ -43,14 +53,29 @@ func (r *WorkerPoolReconciler) refreshCapacityStatus(ctx context.Context, pool *
 		return
 	}
 	cur := pool.Status.Capacity
+	now := time.Now()
+	// changed means this pass itself moved the worker count, which is exactly
+	// when the platform's used figure cannot be trusted yet.
+	changed := cur == nil || cur.ObservedReplicas != pool.Status.ObservedReplicas
 	if cur != nil &&
-		cur.ObservedReplicas == pool.Status.ObservedReplicas &&
+		!changed &&
+		!settleDue(cur, now) &&
 		time.Since(cur.At.Time) < capacityStatusTTL &&
 		!refreshRequested(pool, cur) {
 		return
 	}
 
 	snap := &infrav1.CapacityStatus{ObservedReplicas: pool.Status.ObservedReplicas}
+	switch {
+	case cur == nil:
+		// The first snapshot has nothing to settle: no scale step preceded it.
+	case changed:
+		snap.ObservedChangedAt = &metav1.Time{Time: now}
+	default:
+		// Carry the mark of the scale step this snapshot belongs to, so the
+		// settle reads stay on its schedule.
+		snap.ObservedChangedAt = cur.ObservedChangedAt
+	}
 
 	prov, err := r.platform(pool)
 	if err == nil {
@@ -296,6 +321,22 @@ func (r *WorkerPoolReconciler) calicoBudget(ctx context.Context, out *podBudget)
 		}
 	}
 	return true
+}
+
+// settleDue reports whether a snapshot taken right after a scale step is due
+// for one of its two follow-up reads. The marks are absolute times from the
+// change, so a read already taken after a mark is not repeated for it: the
+// second read happens only at its own mark, and after the last one the normal
+// TTL applies again.
+func settleDue(cur *infrav1.CapacityStatus, now time.Time) bool {
+	if cur == nil || cur.ObservedChangedAt == nil {
+		return false
+	}
+	since := now.Sub(cur.ObservedChangedAt.Time)
+	if since >= capacitySettleFirst && cur.At.Time.Before(cur.ObservedChangedAt.Add(capacitySettleFirst)) {
+		return true
+	}
+	return since >= capacitySettleLast && cur.At.Time.Before(cur.ObservedChangedAt.Add(capacitySettleLast))
 }
 
 // refreshRequested reports whether an operator asked for a fresh snapshot since
