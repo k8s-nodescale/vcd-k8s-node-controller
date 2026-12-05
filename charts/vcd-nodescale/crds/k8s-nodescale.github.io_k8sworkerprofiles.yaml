@@ -192,6 +192,12 @@ spec:
                 items:
                   type: string
                 type: array
+              k8sAptKeyUrl:
+                description: |-
+                  K8sAptKeyURL is the keyring the source is signed with, e.g. the site's
+                  hosted kubernetes-apt-keyring.gpg. The image may carry the source without
+                  the key; without this the first apt-get update fails with NO_PUBKEY.
+                type: string
               k8sAptSource:
                 description: |-
                   K8sAptSource is the apt source line for the Kubernetes packages, e.g.

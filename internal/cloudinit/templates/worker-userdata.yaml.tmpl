@@ -303,6 +303,20 @@ write_files:
       fi
       log "apt sources replaced with ${mirror} (${codename})"
 {{- end }}
+      # 0a. The image may carry the site's Kubernetes source without the key it
+      #     is signed with; the first apt-get update then fails on NO_PUBKEY and
+      #     the worker never joins. Install the declared keyring before any apt
+      #     call. The file is a keyring, not an armored key.
+      k8s_key_url="{{ .K8sAptKeyURL }}"
+      if [[ -n "$k8s_key_url" && ! -s /etc/apt/keyrings/kubernetes-apt-keyring.gpg ]]; then
+        install -d -m 0755 /etc/apt/keyrings
+        if curl -fsSL "$k8s_key_url" -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg; then
+          log "installed the Kubernetes apt keyring"
+        else
+          log "WARNING: could not fetch the Kubernetes apt keyring from ${k8s_key_url}"
+          rm -f /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+        fi
+      fi
       # 0b. Parity with the Terraform baseline: unattended-upgrades must not
       #     compete for the dpkg lock while the node is being prepared, and
       #     Pro/ESM hooks must not inject repositories the cluster image never

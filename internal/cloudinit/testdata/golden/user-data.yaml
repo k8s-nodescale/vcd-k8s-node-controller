@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.7.1 hash=ae1101e2617b
+# render=0.7.1 hash=e5a24d6a5353
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -635,7 +635,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.7.1 hash=ae1101e2617b"
+      log "starting prerequisites render=0.7.1 hash=e5a24d6a5353"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -693,6 +693,20 @@ write_files:
         sed -ri 's@^([[:space:]]*deb[[:space:]])@# disabled by nodescale: \1@' /etc/apt/sources.list
       fi
       log "apt sources replaced with ${mirror} (${codename})"
+      # 0a. The image may carry the site's Kubernetes source without the key it
+      #     is signed with; the first apt-get update then fails on NO_PUBKEY and
+      #     the worker never joins. Install the declared keyring before any apt
+      #     call. The file is a keyring, not an armored key.
+      k8s_key_url=""
+      if [[ -n "$k8s_key_url" && ! -s /etc/apt/keyrings/kubernetes-apt-keyring.gpg ]]; then
+        install -d -m 0755 /etc/apt/keyrings
+        if curl -fsSL "$k8s_key_url" -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg; then
+          log "installed the Kubernetes apt keyring"
+        else
+          log "WARNING: could not fetch the Kubernetes apt keyring from ${k8s_key_url}"
+          rm -f /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+        fi
+      fi
       # 0b. Parity with the Terraform baseline: unattended-upgrades must not
       #     compete for the dpkg lock while the node is being prepared, and
       #     Pro/ESM hooks must not inject repositories the cluster image never
@@ -874,7 +888,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.7.1 hash=ae1101e2617b"
+      log "starting join render=0.7.1 hash=e5a24d6a5353"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

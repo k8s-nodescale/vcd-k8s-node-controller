@@ -1341,6 +1341,7 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		K8sVersion:             guest.K8sVersion,
 		K8sMinorRepo:           guest.K8sMinorRepo,
 		K8sAptSource:           guest.K8sAptSource,
+		K8sAptKeyURL:           guest.K8sAptKeyURL,
 		ContainerdVersion:      guest.ContainerdVersion,
 		JoinEndpoint:           pool.Spec.Join.Endpoint,
 		JoinCommand:            join,

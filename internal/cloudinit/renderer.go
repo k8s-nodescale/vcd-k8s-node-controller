@@ -70,6 +70,9 @@ type Params struct {
 	// K8sAptSource is the site mirror for the Kubernetes packages. Empty keeps
 	// the public pkgs.k8s.io repository.
 	K8sAptSource string
+	// K8sAptKeyURL is the keyring the source is signed with. Empty keeps the
+	// image's keyrings.
+	K8sAptKeyURL string
 	// ContainerdVersion is the apt version the guest must converge to. Empty
 	// accepts whatever the image carries.
 	ContainerdVersion string
@@ -288,7 +291,7 @@ func specHash8(p Params) string {
 	for _, f := range []string{
 		p.NodeName, p.NodeIP, p.CIDRPrefix, p.GatewayIP, p.NICName,
 		p.DNSServersJSON, p.OSUser, p.K8sVersion, p.K8sMinorRepo, p.JoinEndpoint,
-		p.K8sAptSource, p.ContainerdVersion,
+		p.K8sAptSource, p.K8sAptKeyURL, p.ContainerdVersion,
 	} {
 		b.WriteString(f)
 		b.WriteByte('|')

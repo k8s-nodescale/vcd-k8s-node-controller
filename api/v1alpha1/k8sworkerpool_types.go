@@ -358,6 +358,12 @@ type BootstrapConfig struct {
 	// the controller creates must write the same one.
 	// +optional
 	K8sAptSource string `json:"k8sAptSource,omitempty"`
+
+	// K8sAptKeyURL is the keyring the source is signed with, e.g. the site's
+	// hosted kubernetes-apt-keyring.gpg. The image may carry the source without
+	// the key; without this the first apt-get update fails with NO_PUBKEY.
+	// +optional
+	K8sAptKeyURL string `json:"k8sAptKeyUrl,omitempty"`
 }
 
 // ConfigKeyRef names one key of a ConfigMap or a Secret.

@@ -59,6 +59,7 @@ type guestBootstrap struct {
 	K8sVersion             string
 	K8sMinorRepo           string
 	K8sAptSource           string
+	K8sAptKeyURL           string
 	ContainerdVersion      string
 	ContainerdSandboxImage string
 	ContainerdMirrors      []cloudinit.MirrorParam
@@ -164,6 +165,7 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		K8sVersion:        spec.K8sVersion,
 		K8sMinorRepo:      spec.K8sMinorRepo,
 		K8sAptSource:      spec.K8sAptSource,
+		K8sAptKeyURL:      spec.K8sAptKeyURL,
 		SSHAuthorizedKeys: cloudinit.SSHKeyLines(spec.SSHAuthorizedKey, refKeys),
 		SSHAllowedSources: allowed,
 		NTPServers:        ntp,
