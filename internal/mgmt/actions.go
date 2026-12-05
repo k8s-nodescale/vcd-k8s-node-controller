@@ -18,6 +18,46 @@ import (
 // kubectl describe shows the same trail as the log.
 const lastActionAnnotation = "k8s-nodescale.github.io/last-action-by"
 
+// profileReconcileAnnotation mirrors controller.ProfileReconcileAnnotation: the
+// page only writes the request, the controller replaces the workers one by one.
+const profileReconcileAnnotation = "k8s-nodescale.github.io/profile-reconcile"
+
+// profileDriftCondition is the condition the controller sets while the pool
+// holds workers built from another profile.
+const profileDriftCondition = "ProfileDrift"
+
+// profileDriftReason returns the drift message while it blocks the pool.
+func profileDriftReason(p *infrav1.K8sWorkerPool) string {
+	for _, c := range p.Status.Conditions {
+		if c.Type == profileDriftCondition && c.Status == "True" {
+			return c.Message
+		}
+	}
+	return ""
+}
+
+// ReconcileProfile asks the controller to replace, one at a time, every worker
+// built from a profile other than spec.profileRef. It is the only mutating
+// action a drifted pool accepts: scaling or deleting a worker there would mix
+// two OS declarations.
+func (s *Server) ReconcileProfile(ctx context.Context, name string) error {
+	return s.updateUnlessBusy(ctx, name, "reconcile-profile",
+		func(*infrav1.K8sWorkerPool) bool { return true },
+		func(p *infrav1.K8sWorkerPool) error {
+			if p.Spec.ProfileRef == "" {
+				return fmt.Errorf("%w: the pool has no spec.profileRef", ErrInvalid)
+			}
+			if profileDriftReason(p) == "" {
+				return fmt.Errorf("%w: every worker already matches the profile", ErrInvalid)
+			}
+			if p.Annotations == nil {
+				p.Annotations = map[string]string{}
+			}
+			p.Annotations[profileReconcileAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+			return nil
+		})
+}
+
 // ErrInvalid marks a request the sidecar refuses before it writes anything, as
 // opposed to one the API server or the controller refuses.
 var ErrInvalid = errors.New("invalid request")
@@ -197,6 +237,12 @@ func (s *Server) updateUnlessBusy(ctx context.Context, name, action string, exem
 		// the same workers and share the same budget.
 		if why := busyReason(p); why != "" && !(exempt != nil && exempt(p)) {
 			return fmt.Errorf("%w: an operation is already in progress: %s", ErrInvalid, why)
+		}
+		// A pool with drifted workers refuses every mutating action but the
+		// reconcile itself: adding, removing, resizing or deleting a worker
+		// while the declarations differ would mix two OS configurations.
+		if why := profileDriftReason(p); why != "" && action != "reconcile-profile" && action != "refresh-capacity" {
+			return fmt.Errorf("%w: the pool is blocked by profile drift: %s", ErrInvalid, why)
 		}
 		before := p.DeepCopy()
 		if err := mutate(p); err != nil {

@@ -40,10 +40,15 @@ type installationBootstrap struct {
 // installation defaults filled in and every ConfigMap/Secret reference replaced
 // by its content, ready for the renderer.
 type guestBootstrap struct {
+	// The account, its key, the NIC and the addresses are cluster identity:
+	// they come from the pool or from the profile the pool references.
+	OSUser         string
+	OSPasswordHash string
+	NICName        string
+	DNS            []string
+
 	// SSHAuthorizedKeys is the pool's inline key plus whatever
-	// spec.bootstrap.sshAuthorizedKeysRef holds, deduplicated. The SSH key is
-	// cluster identity, so unlike the other fields there is no
-	// installation-wide default for it.
+	// spec.bootstrap.sshAuthorizedKeysRef holds, deduplicated.
 	SSHAuthorizedKeys      []string
 	SSHAllowedSources      []string
 	NTPServers             []string
@@ -51,6 +56,10 @@ type guestBootstrap struct {
 	Sysctls                []string
 	SysctlNames            []string
 	KernelModules          []string
+	K8sVersion             string
+	K8sMinorRepo           string
+	K8sAptSource           string
+	ContainerdVersion      string
 	ContainerdSandboxImage string
 	ContainerdMirrors      []cloudinit.MirrorParam
 	ContainerdInsecure     bool
@@ -70,6 +79,25 @@ type guestBootstrap struct {
 // controller runs, because that is where the chart put the ConfigMap.
 func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *infrav1.K8sWorkerPool) (guestBootstrap, error) {
 	spec := pool.Spec.Bootstrap
+	poolNamespace := r.poolRefNamespace(pool)
+	caNamespace := poolNamespace
+	useInstallation := r.BootstrapConfigMap != ""
+
+	// A profile is the complete declaration: when the pool names one, its spec
+	// replaces the pool's inline bootstrap and the installation ConfigMap is not
+	// merged in. That is the point of the object - one bundle, no per-field
+	// three-way precedence. Its references are cluster-scoped, so they resolve
+	// in the namespace the controller runs in.
+	if pool.Spec.ProfileRef != "" {
+		prof, err := r.readProfile(ctx, pool.Spec.ProfileRef)
+		if err != nil {
+			return guestBootstrap{}, err
+		}
+		spec = prof.Spec
+		poolNamespace = r.PodNamespace
+		caNamespace = r.PodNamespace
+		useInstallation = false
+	}
 
 	ntp := append([]string(nil), spec.NTPServers...)
 	allowed := append([]string(nil), spec.SSHAllowedSources...)
@@ -78,10 +106,8 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 	containerd := copyContainerd(spec.Containerd)
 	apt := copyApt(spec.Apt)
 	caRef := copyRef(spec.CABundleRef)
-	poolNamespace := r.poolRefNamespace(pool)
-	caNamespace := poolNamespace
 
-	if r.BootstrapConfigMap != "" {
+	if useInstallation {
 		def, err := r.readInstallationBootstrap(ctx)
 		if err != nil {
 			return guestBootstrap{}, err
@@ -131,6 +157,13 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 	}
 
 	out := guestBootstrap{
+		OSUser:            spec.OSUser,
+		OSPasswordHash:    spec.OSPasswordHash,
+		NICName:           spec.NICName,
+		DNS:               append([]string(nil), spec.DNS...),
+		K8sVersion:        spec.K8sVersion,
+		K8sMinorRepo:      spec.K8sMinorRepo,
+		K8sAptSource:      spec.K8sAptSource,
 		SSHAuthorizedKeys: cloudinit.SSHKeyLines(spec.SSHAuthorizedKey, refKeys),
 		SSHAllowedSources: allowed,
 		NTPServers:        ntp,
@@ -141,6 +174,9 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		AptMirror:         aptMirror(apt),
 		AptSuites:         aptSuites(apt),
 		AptComponents:     aptComponents(apt),
+	}
+	if containerd != nil {
+		out.ContainerdVersion = containerd.Version
 	}
 	if containerd != nil && containerd.ConfigRef != nil {
 		full, err := r.readRef(ctx, containerd.ConfigRef, poolNamespace)

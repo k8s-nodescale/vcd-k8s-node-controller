@@ -308,6 +308,10 @@ func capacityNoun(pool *infrav1.K8sWorkerPool) string {
 // reporting the request instead of silently reading the shortfall as "nothing
 // to do".
 func (r *WorkerPoolReconciler) queueSlots(ctx context.Context, pool *infrav1.K8sWorkerPool, alloc *ipam.Allocator, count int32, why string) error {
+	profileName, profileRev, perr := r.profileIdentity(ctx, pool)
+	if perr != nil {
+		return perr
+	}
 	for i := int32(0); i < count; i++ {
 		ip, err := alloc.Allocate()
 		if err != nil {
@@ -319,12 +323,14 @@ func (r *WorkerPoolReconciler) queueSlots(ctx context.Context, pool *infrav1.K8s
 			return err
 		}
 		pool.Status.Nodes = append(pool.Status.Nodes, infrav1.WorkerNodeStatus{
-			Name:     workerName(pool.Spec.NamePrefix, ordinal),
-			IP:       ip,
-			Phase:    infrav1.NodePhaseQueued,
-			Message:  "waiting for " + capacityNoun(pool) + ": " + why,
-			CPU:      pool.Spec.Flavor.CPUs,
-			MemoryMB: pool.Spec.Flavor.MemoryMB,
+			Name:            workerName(pool.Spec.NamePrefix, ordinal),
+			IP:              ip,
+			Phase:           infrav1.NodePhaseQueued,
+			Message:         "waiting for " + capacityNoun(pool) + ": " + why,
+			Profile:         profileName,
+			ProfileRevision: profileRev,
+			CPU:             pool.Spec.Flavor.CPUs,
+			MemoryMB:        pool.Spec.Flavor.MemoryMB,
 			Flavor: &infrav1.FlavorStatus{
 				CPUs:     pool.Spec.Flavor.CPUs,
 				MemoryMB: pool.Spec.Flavor.MemoryMB,

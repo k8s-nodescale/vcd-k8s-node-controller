@@ -192,6 +192,14 @@ type Pool struct {
 	// Warning carries the first condition message when the pool is not
 	// converged, so the page can say why without the operator opening kubectl.
 	Warning string `json:"warning,omitempty"`
+
+	// Profile is spec.profileRef: the OS/runtime declaration the pool follows.
+	// Empty means the pool still carries its own inline bootstrap.
+	Profile string `json:"profile,omitempty"`
+	// ProfileDrift is true while the pool holds workers built from another
+	// profile. Scaling, healing and rollouts are blocked until an operator
+	// starts the reconcile, so the page offers that action.
+	ProfileDrift bool `json:"profileDrift,omitempty"`
 	// Busy is set while an operation is in flight; the page disables every
 	// action and says what is running.
 	Busy string `json:"busy,omitempty"`

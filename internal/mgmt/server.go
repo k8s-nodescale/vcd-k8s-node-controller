@@ -73,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+p+"/api/pools/{name}/replicas", s.postReplicas)
 	mux.HandleFunc("POST "+p+"/api/pools/{name}/flavor", s.postFlavor)
 	mux.HandleFunc("POST "+p+"/api/pools/{name}/delete-workers", s.postDeleteWorkers)
+	mux.HandleFunc("POST "+p+"/api/pools/{name}/reconcile-profile", s.postReconcileProfile)
 	mux.HandleFunc("POST "+p+"/api/pools/{name}/disks", s.postDisks)
 	mux.HandleFunc("POST "+p+"/api/pools/{name}/cpu-per-core", s.postCPUPerCore)
 	mux.HandleFunc("POST "+p+"/api/pools/{name}/refresh-capacity", s.postRefreshCapacity)
@@ -226,6 +227,15 @@ func (s *Server) postReplicas(w http.ResponseWriter, r *http.Request) {
 	}
 	s.collectNow(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "replicas": body.Replicas})
+}
+
+func (s *Server) postReconcileProfile(w http.ResponseWriter, r *http.Request) {
+	if err := s.ReconcileProfile(r.Context(), r.PathValue("name")); err != nil {
+		writeError(w, statusFor(err), err)
+		return
+	}
+	s.collectNow(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) postFlavor(w http.ResponseWriter, r *http.Request) {

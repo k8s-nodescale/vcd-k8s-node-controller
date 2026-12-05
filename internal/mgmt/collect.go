@@ -366,6 +366,13 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 			break
 		}
 	}
+	view.Profile = p.Spec.ProfileRef
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == profileDriftCondition && cond.Status == "True" {
+			view.ProfileDrift = true
+			break
+		}
+	}
 	view.Busy = busyReason(p)
 	view.Preflight = p.Spec.Capacity.Preflight == nil || *p.Spec.Capacity.Preflight
 

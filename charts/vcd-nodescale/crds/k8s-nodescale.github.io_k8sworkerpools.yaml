@@ -196,11 +196,26 @@ spec:
                           SandboxImage is the pause image kubelet asks containerd for. Empty keeps
                           the binary default.
                         type: string
+                      version:
+                        description: |-
+                          Version is the apt version the guest must run, e.g. 1.7.12-0ubuntu4.
+                          Empty accepts whatever the image carries. The Terraform baseline pins a
+                          version for the cluster; a worker the controller creates must not keep
+                          the image's newer runtime instead.
+                        type: string
                     type: object
                   dns:
                     items:
                       type: string
                     type: array
+                  k8sAptSource:
+                    description: |-
+                      K8sAptSource is the apt source line for the Kubernetes packages, e.g.
+                      https://nexus.example.com/repository/k8s.core.stable.v1.28. Empty keeps
+                      the public pkgs.k8s.io repository, which an isolated environment cannot
+                      reach; the Terraform baseline writes the site's mirror instead, so a worker
+                      the controller creates must write the same one.
+                    type: string
                   k8sMinorRepo:
                     type: string
                   k8sVersion:
@@ -511,6 +526,15 @@ spec:
               namePrefix:
                 description: NamePrefix is the DNS-safe prefix used to build worker
                   names (e.g. myorg-cluster-prod).
+                type: string
+              profileRef:
+                description: |-
+                  ProfileRef names a cluster-scoped K8sWorkerProfile that carries the
+                  complete OS/runtime declaration for the workers of this pool. When set,
+                  the profile replaces spec.bootstrap (which is then ignored) so several
+                  pools cannot drift from one another field by field. Empty keeps the
+                  inline spec.bootstrap behaviour for installations that have not adopted
+                  a profile yet.
                 type: string
               provider:
                 description: |-
@@ -1148,6 +1172,15 @@ spec:
                       - Draining
                       - Deleting
                       - Failed
+                      type: string
+                    profile:
+                      description: |-
+                        Profile is the K8sWorkerProfile this worker was built from, and
+                        ProfileRevision the hash of that profile's spec at the time. A worker
+                        whose pair differs from the pool's current profile is drifted: it keeps
+                        running but the pool refuses to scale until an operator reconciles it.
+                      type: string
+                    profileRevision:
                       type: string
                     providerID:
                       description: |-

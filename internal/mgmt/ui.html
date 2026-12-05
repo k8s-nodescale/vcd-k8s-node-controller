@@ -444,6 +444,7 @@
     <div class="banner" id="warning" role="alert">
       <strong>the pool is not being reconciled</strong>
       <code id="warningText"></code>
+      <button class="ghost" id="reconcileProfile" style="display:none;margin-top:8px" title="replace the workers one by one so they match spec.profileRef">reconcile profile</button>
     </div>
   </section>
 
@@ -1560,6 +1561,7 @@
     var warn = document.getElementById("warning");
     document.getElementById("warningText").textContent = p.warning || "";
     warn.style.display = p.warning ? "" : "none";
+    document.getElementById("reconcileProfile").style.display = p.profileDrift ? "" : "none";
 
     if (state.draft === null) {
       document.getElementById("replicasInput").value = p.replicas;
@@ -1895,6 +1897,10 @@
     state.pendingReplicas = null;
     state.draft = isNaN(v) || v < 0 ? null : v;
     renderDraftHint();
+  });
+  document.getElementById("reconcileProfile").addEventListener("click", function () {
+    if (!state.current) { return; }
+    post("reconcile-profile", {});
   });
   document.getElementById("setReplicas").addEventListener("click", function () {
     if (!state.current) { return; }

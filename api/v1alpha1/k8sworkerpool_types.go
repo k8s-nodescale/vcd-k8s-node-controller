@@ -100,6 +100,15 @@ type K8sWorkerPoolSpec struct {
 	// Bootstrap carries OS/cloud-init inputs used to render new worker user-data.
 	Bootstrap BootstrapConfig `json:"bootstrap,omitempty"`
 
+	// ProfileRef names a cluster-scoped K8sWorkerProfile that carries the
+	// complete OS/runtime declaration for the workers of this pool. When set,
+	// the profile replaces spec.bootstrap (which is then ignored) so several
+	// pools cannot drift from one another field by field. Empty keeps the
+	// inline spec.bootstrap behaviour for installations that have not adopted
+	// a profile yet.
+	// +optional
+	ProfileRef string `json:"profileRef,omitempty"`
+
 	// Flavor describes the compute and disk shape of a worker. It is the
 	// source of truth for a rollout: a worker whose VM does not match it is a
 	// resize candidate (see spec.rollout).
@@ -341,6 +350,14 @@ type BootstrapConfig struct {
 	DNS          []string `json:"dns,omitempty"`
 	K8sVersion   string   `json:"k8sVersion,omitempty"`
 	K8sMinorRepo string   `json:"k8sMinorRepo,omitempty"`
+
+	// K8sAptSource is the apt source line for the Kubernetes packages, e.g.
+	// https://nexus.example.com/repository/k8s.core.stable.v1.28. Empty keeps
+	// the public pkgs.k8s.io repository, which an isolated environment cannot
+	// reach; the Terraform baseline writes the site's mirror instead, so a worker
+	// the controller creates must write the same one.
+	// +optional
+	K8sAptSource string `json:"k8sAptSource,omitempty"`
 }
 
 // ConfigKeyRef names one key of a ConfigMap or a Secret.
@@ -395,6 +412,13 @@ type AptConfig struct {
 // the guest by `containerd config default`, so it matches the installed
 // version instead of a copy taken from another cluster.
 type ContainerdConfig struct {
+	// Version is the apt version the guest must run, e.g. 1.7.12-0ubuntu4.
+	// Empty accepts whatever the image carries. The Terraform baseline pins a
+	// version for the cluster; a worker the controller creates must not keep
+	// the image's newer runtime instead.
+	// +optional
+	Version string `json:"version,omitempty"`
+
 	// SandboxImage is the pause image kubelet asks containerd for. Empty keeps
 	// the binary default.
 	// +optional
@@ -849,6 +873,15 @@ type WorkerNodeStatus struct {
 	KubeletVersion string    `json:"kubeletVersion,omitempty"`
 	Message        string    `json:"message,omitempty"`
 
+	// Profile is the K8sWorkerProfile this worker was built from, and
+	// ProfileRevision the hash of that profile's spec at the time. A worker
+	// whose pair differs from the pool's current profile is drifted: it keeps
+	// running but the pool refuses to scale until an operator reconciles it.
+	// +optional
+	Profile string `json:"profile,omitempty"`
+	// +optional
+	ProfileRevision string `json:"profileRevision,omitempty"`
+
 	// Flavor is what the VM actually runs with, read back from vCD. It is the
 	// rollout's observed side: spec.flavor is the desired side.
 	// +optional
@@ -983,4 +1016,56 @@ type K8sWorkerPoolList struct {
 
 func init() {
 	SchemeBuilder.Register(&K8sWorkerPool{}, &K8sWorkerPoolList{})
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:subresource:status
+
+// K8sWorkerProfile is the complete OS/runtime declaration for the workers
+// built from it. A pool references one by name (spec.profileRef) instead of
+// carrying the same bundle inline, so several pools cannot drift from one
+// another and one edit is one coordinated change.
+//
+// The spec is immutable: editing a profile in use would silently change the
+// meaning of every worker already built from it. To change the policy, create
+// a new profile and point the pool's spec.profileRef at it; existing workers
+// are then reported as drifted and only an operator-started reconcile replaces
+// them.
+type K8sWorkerProfile struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="K8sWorkerProfile spec is immutable: create a new profile and point spec.profileRef at it"
+	Spec   BootstrapConfig         `json:"spec,omitempty"`
+	Status K8sWorkerProfileStatus `json:"status,omitempty"`
+}
+
+// K8sWorkerProfileStatus is the observed state of a profile.
+type K8sWorkerProfileStatus struct {
+	// Revision is the hash of spec, so a worker (and the pool) can say which
+	// exact declaration it was built from.
+	// +optional
+	Revision string `json:"revision,omitempty"`
+
+	// Pools names the K8sWorkerPools that reference this profile.
+	// +optional
+	Pools []string `json:"pools,omitempty"`
+
+	// Conditions carry anything the controller needs to say about the profile.
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// K8sWorkerProfileList contains a list of K8sWorkerProfile.
+type K8sWorkerProfileList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []K8sWorkerProfile `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&K8sWorkerProfile{}, &K8sWorkerProfileList{})
 }

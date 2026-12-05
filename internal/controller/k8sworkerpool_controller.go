@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -97,6 +98,8 @@ type WorkerPoolReconciler struct {
 // +kubebuilder:rbac:groups=k8s-nodescale.github.io,resources=k8sworkerpools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=k8s-nodescale.github.io,resources=k8sworkerpools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=k8s-nodescale.github.io,resources=k8sworkerpools/finalizers,verbs=update
+// +kubebuilder:rbac:groups=k8s-nodescale.github.io,resources=k8sworkerprofiles,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=k8s-nodescale.github.io,resources=k8sworkerprofiles/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups="",resources=pods/eviction,verbs=create
@@ -191,7 +194,16 @@ func (r *WorkerPoolReconciler) reconcile(ctx context.Context, before, pool *infr
 		return ctrl.Result{}, err
 	}
 
-	if msg := r.validateSpec(pool); msg != "" {
+	bootstrapSpec := pool.Spec.Bootstrap
+	if pool.Spec.ProfileRef != "" {
+		prof, err := r.readProfile(ctx, pool.Spec.ProfileRef)
+		if err != nil {
+			r.setCondition(pool, metav1.ConditionFalse, "InvalidSpec", err.Error())
+			return ctrl.Result{RequeueAfter: requeueInvalidSpec}, nil
+		}
+		bootstrapSpec = prof.Spec
+	}
+	if msg := r.validateSpecFor(ctx, pool, bootstrapSpec); msg != "" {
 		r.setCondition(pool, metav1.ConditionFalse, "InvalidSpec", msg)
 		logger.Info("worker pool spec is invalid", "reason", msg)
 		return ctrl.Result{RequeueAfter: requeueInvalidSpec}, nil
@@ -255,6 +267,47 @@ func (r *WorkerPoolReconciler) reconcile(ctx context.Context, before, pool *infr
 		logger.Info("adopted worker", "node", name, "pool", pool.Name)
 		r.eventf(pool, corev1.EventTypeNormal, "WorkerAdopted",
 			fmt.Sprintf("worker %s is owned by pool %s from now on", name, pool.Name))
+	}
+
+	// A worker built from another profile is not a reason to touch it by
+	// itself, but it is a reason not to mix the pool: creating, removing,
+	// healing or rolling a worker while the declarations differ would leave the
+	// pool with two OS configurations and no record of which is intended. New
+	// nodes are blocked until an operator starts the reconcile, which replaces
+	// them one at a time in their own slots.
+	profileName, profileRev, perr := r.profileIdentity(ctx, pool)
+	if perr != nil {
+		r.setCondition(pool, metav1.ConditionFalse, "InvalidSpec", perr.Error())
+		return ctrl.Result{RequeueAfter: requeueInvalidSpec}, nil
+	}
+	seedAdoptedProfiles(pool, adopted, profileName, profileRev)
+	drifted := driftedWorkers(pool.Status.Nodes, profileName, profileRev)
+	if len(drifted) > 0 {
+		msg := fmt.Sprintf("%d of %d workers were built from a different profile; scaling, healing and rollouts are blocked until an operator starts the profile reconcile",
+			len(drifted), len(pool.Status.Nodes))
+		r.setProfileCondition(pool, metav1.ConditionTrue, "ProfileMismatch", msg)
+		if profileReconcileRequested(pool) {
+			handled, res, err := r.reconcileProfileStep(ctx, before, pool, alloc, prov, drifted, profileName, profileRev)
+			if handled {
+				if err != nil {
+					logger.Error(err, "profile reconcile failed", "pool", pool.Name)
+					r.setCondition(pool, metav1.ConditionFalse, "ProfileReconcileFailed", err.Error())
+					return res, err
+				}
+				return res, nil
+			}
+		}
+		r.setCondition(pool, metav1.ConditionFalse, "ProfileDrift", msg)
+		r.eventf(pool, corev1.EventTypeWarning, "ProfileDrift", msg)
+		if err := r.flush(ctx, before, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: requeueProgressing}, nil
+	}
+	r.setProfileCondition(pool, metav1.ConditionFalse, "ProfileMatches",
+		"every worker was built from the current profile")
+	if profileReconcileRequested(pool) {
+		r.clearProfileReconcileRequest(ctx, pool)
 	}
 
 	// A rollout owns the pool while it runs: taking a worker out of service
@@ -761,7 +814,15 @@ func (r *WorkerPoolReconciler) setCondition(pool *infrav1.K8sWorkerPool, status 
 // factory is the only thing the reconciler knows about the platform, so a pool
 // that names another implementation is served by that implementation.
 func (r *WorkerPoolReconciler) platform(pool *infrav1.K8sWorkerPool) (cloud.Provider, error) {
-	return r.Cloud.For(placementFor(pool, r.installationPlatform()))
+	spec := pool.Spec.Bootstrap
+	if pool.Spec.ProfileRef != "" {
+		prof, err := r.readProfile(context.Background(), pool.Spec.ProfileRef)
+		if err != nil {
+			return nil, err
+		}
+		spec = prof.Spec
+	}
+	return r.Cloud.For(placementForSpec(pool, r.installationPlatform(), spec))
 }
 
 // installationPlatform is the platform this installation serves. An empty
@@ -790,6 +851,14 @@ func (r *WorkerPoolReconciler) membership(pool *infrav1.K8sWorkerPool) (cloud.Po
 // takes. An empty spec.provider means the platform this installation serves,
 // which is also what validateSpec enforces.
 func placementFor(pool *infrav1.K8sWorkerPool, platform string) cloud.Placement {
+	return placementForSpec(pool, platform, pool.Spec.Bootstrap)
+}
+
+// placementForSpec is placementFor with the OS declaration made explicit: a
+// pool that references a profile takes the NIC name and resolvers from the
+// profile, and the guest network document the provider renders must agree with
+// the user-data.
+func placementForSpec(pool *infrav1.K8sWorkerPool, platform string, spec infrav1.BootstrapConfig) cloud.Placement {
 	pl := cloud.Placement{Provider: strings.ToLower(strings.TrimSpace(pool.Spec.Provider))}
 	if pl.Provider == "" {
 		pl.Provider = platform
@@ -819,9 +888,9 @@ func placementFor(pool *infrav1.K8sWorkerPool, platform string) cloud.Placement 
 			Network:      v.Network,
 			Folder:       v.Folder,
 			Host:         v.Host,
-			NICName:      pool.Spec.Bootstrap.NICName,
+			NICName:      spec.NICName,
 			Gateway:      gatewayIP(pool.Spec.IPPlan.CIDR),
-			DNSServers:   pool.Spec.Bootstrap.DNS,
+			DNSServers:   spec.DNS,
 			PrefixLen:    prefix,
 		}
 	}
@@ -832,19 +901,25 @@ func placementFor(pool *infrav1.K8sWorkerPool, platform string) cloud.Placement 
 // (org/vdc come from the process environment) or that cannot produce a working
 // worker (no template, no join endpoint).
 func (r *WorkerPoolReconciler) validateSpec(pool *infrav1.K8sWorkerPool) string {
+	return r.validateSpecFor(context.Background(), pool, pool.Spec.Bootstrap)
+}
+
+// validateSpecFor checks the OS declaration the pool actually uses: its inline
+// bootstrap or the profile it references.
+func (r *WorkerPoolReconciler) validateSpecFor(ctx context.Context, pool *infrav1.K8sWorkerPool, spec infrav1.BootstrapConfig) string {
 	switch {
 	case strings.TrimSpace(pool.Spec.NamePrefix) == "":
 		return "spec.namePrefix is required"
-	case strings.TrimSpace(pool.Spec.Bootstrap.OSUser) == "":
+	case strings.TrimSpace(spec.OSUser) == "":
 		return "spec.bootstrap.osUser is required"
-	case strings.TrimSpace(pool.Spec.Bootstrap.K8sMinorRepo) == "":
+	case strings.TrimSpace(spec.K8sMinorRepo) == "":
 		return "spec.bootstrap.k8sMinorRepo is required"
 	case strings.TrimSpace(pool.Spec.Flavor.Template) == "":
 		return "spec.flavor.template is required"
 	case strings.TrimSpace(pool.Spec.Join.Endpoint) == "":
 		return "spec.join.endpoint is required"
 	}
-	if msg := validateGuestPolicy(pool.Spec.Bootstrap); msg != "" {
+	if msg := validateGuestPolicy(spec); msg != "" {
 		return msg
 	}
 	platform := r.installationPlatform()
@@ -1016,6 +1091,11 @@ func mergeNodes(pool *infrav1.K8sWorkerPool, vms []cloud.VM, alloc *ipam.Allocat
 func (r *WorkerPoolReconciler) scaleUp(ctx context.Context, before, pool *infrav1.K8sWorkerPool, alloc *ipam.Allocator, n int32, ourCPUMHz, ourMemoryMB int64) error {
 	logger := log.FromContext(ctx)
 
+	profileName, profileRev, perr := r.profileIdentity(ctx, pool)
+	if perr != nil {
+		return perr
+	}
+
 	for i := int32(0); i < n; i++ {
 		// A create that cannot fit fails in vCD halfway through (after the
 		// clone, on a disk grow or on the power-on) and is retried every
@@ -1064,6 +1144,8 @@ func (r *WorkerPoolReconciler) scaleUp(ctx context.Context, before, pool *infrav
 			Phase:                 infrav1.NodePhaseProvisioning,
 			ProvisioningStartedAt: &now,
 			Message:               "creating the VM",
+			Profile:               profileName,
+			ProfileRevision:       profileRev,
 			CPU:                   pool.Spec.Flavor.CPUs,
 			MemoryMB:              pool.Spec.Flavor.MemoryMB,
 			Flavor: &infrav1.FlavorStatus{
@@ -1206,15 +1288,15 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 	if ttl <= 0 {
 		ttl = time.Hour
 	}
-	dnsJSON, err := json.Marshal(pool.Spec.Bootstrap.DNS)
+	guest, err := r.effectiveBootstrap(ctx, pool)
+	if err != nil {
+		return cloud.VM{}, "", err
+	}
+	dnsJSON, err := json.Marshal(guest.DNS)
 	if err != nil {
 		return cloud.VM{}, "", fmt.Errorf("encode DNS servers: %w", err)
 	}
 	cloudInitDisks, err := toCloudInitDisks(pool.Spec.Flavor.Disks)
-	if err != nil {
-		return cloud.VM{}, "", err
-	}
-	guest, err := r.effectiveBootstrap(ctx, pool)
 	if err != nil {
 		return cloud.VM{}, "", err
 	}
@@ -1249,15 +1331,17 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		NodeIP:                 ip,
 		CIDRPrefix:             cidrPrefix(pool.Spec.IPPlan.CIDR),
 		GatewayIP:              gatewayIP(pool.Spec.IPPlan.CIDR),
-		NICName:                pool.Spec.Bootstrap.NICName,
+		NICName:                guest.NICName,
 		DNSServersJSON:         string(dnsJSON),
-		DNSServersLine:         strings.Join(pool.Spec.Bootstrap.DNS, " "),
-		OSUser:                 pool.Spec.Bootstrap.OSUser,
-		OSPasswordHash:         pool.Spec.Bootstrap.OSPasswordHash,
+		DNSServersLine:         strings.Join(guest.DNS, " "),
+		OSUser:                 guest.OSUser,
+		OSPasswordHash:         guest.OSPasswordHash,
 		SSHAuthorizedKeys:      guest.SSHAuthorizedKeys,
 		SSHAllowedSources:      guest.SSHAllowedSources,
-		K8sVersion:             pool.Spec.Bootstrap.K8sVersion,
-		K8sMinorRepo:           pool.Spec.Bootstrap.K8sMinorRepo,
+		K8sVersion:             guest.K8sVersion,
+		K8sMinorRepo:           guest.K8sMinorRepo,
+		K8sAptSource:           guest.K8sAptSource,
+		ContainerdVersion:      guest.ContainerdVersion,
 		JoinEndpoint:           pool.Spec.Join.Endpoint,
 		JoinCommand:            join,
 		Disks:                  cloudInitDisks,
@@ -1418,8 +1502,30 @@ func (r *WorkerPoolReconciler) reserveUnlessGone(ctx context.Context, pool *infr
 func (r *WorkerPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&infrav1.K8sWorkerPool{}).
+		Watches(&infrav1.K8sWorkerProfile{}, handler.EnqueueRequestsFromMapFunc(r.mapProfileToPools)).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.mapNodeToPools)).
 		Complete(r)
+}
+
+// mapProfileToPools enqueues every pool that references the changed profile, so
+// creating, deleting or (for an unused profile) editing one is noticed without
+// waiting for the next periodic pass.
+func (r *WorkerPoolReconciler) mapProfileToPools(ctx context.Context, obj client.Object) []reconcile.Request {
+	profile, ok := obj.(*infrav1.K8sWorkerProfile)
+	if !ok {
+		return nil
+	}
+	var pools infrav1.K8sWorkerPoolList
+	if err := r.List(ctx, &pools); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range pools.Items {
+		if pools.Items[i].Spec.ProfileRef == profile.Name {
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: pools.Items[i].Name}})
+		}
+	}
+	return out
 }
 
 // mapNodeToPools enqueues only the pools whose name prefix owns the node.

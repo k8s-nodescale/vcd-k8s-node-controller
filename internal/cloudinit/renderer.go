@@ -67,6 +67,12 @@ type Params struct {
 	SSHAllowedSources []string
 	K8sVersion        string // apt version, e.g. "1.35.9-1.1"
 	K8sMinorRepo      string // e.g. "v1.35"
+	// K8sAptSource is the site mirror for the Kubernetes packages. Empty keeps
+	// the public pkgs.k8s.io repository.
+	K8sAptSource string
+	// ContainerdVersion is the apt version the guest must converge to. Empty
+	// accepts whatever the image carries.
+	ContainerdVersion string
 	JoinEndpoint      string // e.g. "192.168.100.2:6443"
 	JoinCommand       string
 	Disks             []DiskParam
@@ -282,6 +288,7 @@ func specHash8(p Params) string {
 	for _, f := range []string{
 		p.NodeName, p.NodeIP, p.CIDRPrefix, p.GatewayIP, p.NICName,
 		p.DNSServersJSON, p.OSUser, p.K8sVersion, p.K8sMinorRepo, p.JoinEndpoint,
+		p.K8sAptSource, p.ContainerdVersion,
 	} {
 		b.WriteString(f)
 		b.WriteByte('|')

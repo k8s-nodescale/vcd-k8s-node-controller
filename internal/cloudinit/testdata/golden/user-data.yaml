@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.7.1 hash=0cbfab47a31a
+# render=0.7.1 hash=ae1101e2617b
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -635,7 +635,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.7.1 hash=0cbfab47a31a"
+      log "starting prerequisites render=0.7.1 hash=ae1101e2617b"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -750,10 +750,28 @@ write_files:
         log "runc apparmor profile disabled"
       fi
 
-      # 3. containerd.
-      if ! command -v containerd >/dev/null 2>&1; then
+      # 3. containerd. The version is part of the declaration: when the image
+      #     carries a different one, converge to the version the Terraform
+      #     workers run instead of silently keeping the image's runtime.
+      ctrd_want=""
+      ctrd_have=$(dpkg-query -W -f='${Version}' containerd 2>/dev/null || true)
+      ctrd_replaced=0
+      if ! command -v containerd >/dev/null 2>&1 || { [[ -n "$ctrd_want" ]] && [[ "$ctrd_have" != "$ctrd_want" ]]; }; then
         apt-get update -y
-        DEBIAN_FRONTEND=noninteractive apt-get install -y containerd conntrack socat cloud-guest-utils
+        if [[ -n "$ctrd_want" ]]; then
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "containerd=${ctrd_want}" conntrack socat cloud-guest-utils
+          apt-mark hold containerd
+          ctrd_replaced=1
+        else
+          DEBIAN_FRONTEND=noninteractive apt-get install -y containerd conntrack socat cloud-guest-utils
+        fi
+      fi
+      if [[ "$ctrd_replaced" == "1" ]]; then
+        # The image's config belongs to the image's runtime. A downgrade to the
+        # cluster's pinned version must not keep a 2.x layout a 1.x binary
+        # cannot parse.
+        containerd config default > /etc/containerd/config.toml
+        log "regenerated the containerd config for the installed version"
       fi
       mkdir -p /etc/containerd
       # A generic image ships no containerd config at all (the package does not
@@ -813,19 +831,28 @@ write_files:
         fi
       fi
 
-      # 4. Kubernetes binaries, pinned when a version is configured.
-      if ! command -v kubeadm >/dev/null 2>&1; then
+      # 4. Kubernetes binaries, converged to the declared version (not only
+      #    installed when absent), from the site's apt mirror when one is named.
+      k8s_want="${K8S_VERSION}"
+      k8s_have=$(dpkg-query -W -f='${Version}' kubeadm 2>/dev/null || true)
+      if ! command -v kubeadm >/dev/null 2>&1 || { [[ -n "$k8s_want" ]] && [[ "$k8s_have" != "$k8s_want" ]]; }; then
         apt-get update -y
         DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gpg apt-transport-https
         install -d -m 0755 /etc/apt/keyrings
-        curl -fsSL "https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/Release.key" \
-          | gpg --batch --yes --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-        echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/ /" \
-          > /etc/apt/sources.list.d/kubernetes.list
+        k8s_apt_source=""
+        if [[ -n "$k8s_apt_source" ]]; then
+          echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] ${k8s_apt_source} /" \
+            > /etc/apt/sources.list.d/kubernetes.list
+        else
+          curl -fsSL "https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/Release.key" \
+            | gpg --batch --yes --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/ /" \
+            > /etc/apt/sources.list.d/kubernetes.list
+        fi
         apt-get update -y
-        if [[ -n "$K8S_VERSION" ]]; then
+        if [[ -n "$k8s_want" ]]; then
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            "kubelet=${K8S_VERSION}" "kubeadm=${K8S_VERSION}" "kubectl=${K8S_VERSION}"
+            "kubelet=${k8s_want}" "kubeadm=${k8s_want}" "kubectl=${k8s_want}"
         else
           DEBIAN_FRONTEND=noninteractive apt-get install -y kubelet kubeadm kubectl
         fi
@@ -847,7 +874,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.7.1 hash=0cbfab47a31a"
+      log "starting join render=0.7.1 hash=ae1101e2617b"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

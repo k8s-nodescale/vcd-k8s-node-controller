@@ -1,0 +1,368 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.19.0
+  name: k8sworkerprofiles.k8s-nodescale.github.io
+spec:
+  group: k8s-nodescale.github.io
+  names:
+    kind: K8sWorkerProfile
+    listKind: K8sWorkerProfileList
+    plural: k8sworkerprofiles
+    singular: k8sworkerprofile
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          K8sWorkerProfile is the complete OS/runtime declaration for the workers
+          built from it. A pool references one by name (spec.profileRef) instead of
+          carrying the same bundle inline, so several pools cannot drift from one
+          another and one edit is one coordinated change.
+
+          The spec is immutable: editing a profile in use would silently change the
+          meaning of every worker already built from it. To change the policy, create
+          a new profile and point the pool's spec.profileRef at it; existing workers
+          are then reported as drifted and only an operator-started reconcile replaces
+          them.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: BootstrapConfig carries the OS-level inputs for generated
+              cloud-init.
+            properties:
+              apt:
+                description: |-
+                  Apt replaces the image's package sources with the environment's mirror.
+                  The Terraform baseline does the same (apt.sources_list): an image whose
+                  sources point at the public archive cannot install anything on a network
+                  without internet access, and the first apt call fails the boot.
+                properties:
+                  components:
+                    description: |-
+                      Components overrides the components. Empty uses
+                      main universe restricted multiverse.
+                    items:
+                      type: string
+                    type: array
+                  mirror:
+                    description: |-
+                      Mirror is the URI written as the only active apt source, e.g.
+                      https://nexus.example.com/repository/ubuntu-noble. It is used as given:
+                      the path that carries the release name is not guessed. Empty keeps the
+                      image's sources.
+                    type: string
+                  suites:
+                    description: |-
+                      Suites overrides the suites. Empty derives them from the guest's release
+                      codename: <code>, <code>-updates, <code>-backports, <code>-security, the
+                      set the Terraform baseline enables.
+                    items:
+                      type: string
+                    type: array
+                type: object
+              caBundleRef:
+                description: |-
+                  CABundleRef names a ConfigMap or Secret key holding the PEM bundle to
+                  trust in the guest. The bundle is usually environment policy shared by
+                  every pool, so it is not a literal in the CR: an installation-wide
+                  default lives in the bootstrap ConfigMap the chart renders, and this
+                  field only overrides it for one pool.
+                properties:
+                  key:
+                    description: Key is the data key holding the value.
+                    type: string
+                  kind:
+                    description: |-
+                      Kind is ConfigMap (the default) or Secret. A CA bundle is public and
+                      belongs in a ConfigMap; Secret is accepted for installs that keep all
+                      their configuration in one store.
+                    enum:
+                    - ConfigMap
+                    - Secret
+                    type: string
+                  name:
+                    description: Name is the object name.
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace defaults to the namespace of the K8sWorkerPool, and to the
+                      controller's own namespace when the pool is cluster-scoped (which it is):
+                      that is where the chart puts the objects an installation shares. A
+                      reference from the installation-wide bootstrap ConfigMap always resolves
+                      in the controller's namespace.
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+              containerd:
+                description: |-
+                  Containerd carries the site-specific part of the container runtime
+                  configuration. The controller generates the rest from the containerd
+                  binary installed in the guest, so a worker does not depend on the image
+                  shipping a prepared /etc/containerd/config.toml.
+                properties:
+                  configRef:
+                    description: |-
+                      ConfigRef, when set, is the complete config.toml for this pool: the
+                      controller writes it verbatim and generates nothing. This is the escape
+                      hatch for a site whose runtime configuration cannot be expressed as a
+                      drop-in; it couples the pool to the containerd major version, which is
+                      why it is not the default.
+                    properties:
+                      key:
+                        description: Key is the data key holding the value.
+                        type: string
+                      kind:
+                        description: |-
+                          Kind is ConfigMap (the default) or Secret. A CA bundle is public and
+                          belongs in a ConfigMap; Secret is accepted for installs that keep all
+                          their configuration in one store.
+                        enum:
+                        - ConfigMap
+                        - Secret
+                        type: string
+                      name:
+                        description: Name is the object name.
+                        type: string
+                      namespace:
+                        description: |-
+                          Namespace defaults to the namespace of the K8sWorkerPool, and to the
+                          controller's own namespace when the pool is cluster-scoped (which it is):
+                          that is where the chart puts the objects an installation shares. A
+                          reference from the installation-wide bootstrap ConfigMap always resolves
+                          in the controller's namespace.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  insecureSkipVerify:
+                    description: |-
+                      InsecureSkipVerify disables TLS verification for the mirror endpoints,
+                      matching what the Ansible baseline sets for an http:// mirror. On
+                      containerd 2.x this becomes a per-registry certs.d hosts.toml, where that
+                      version keeps its TLS settings.
+                    type: boolean
+                  mirrors:
+                    additionalProperties:
+                      items:
+                        type: string
+                      type: array
+                    description: |-
+                      Mirrors maps a registry host to its endpoint list, e.g.
+                      {"docker.io": ["http://mirror.example.com"]}. Empty means the worker
+                      pulls from the registries directly, which only works where they are
+                      reachable.
+                    type: object
+                  sandboxImage:
+                    description: |-
+                      SandboxImage is the pause image kubelet asks containerd for. Empty keeps
+                      the binary default.
+                    type: string
+                  version:
+                    description: |-
+                      Version is the apt version the guest must run, e.g. 1.7.12-0ubuntu4.
+                      Empty accepts whatever the image carries. The Terraform baseline pins a
+                      version for the cluster; a worker the controller creates must not keep
+                      the image's newer runtime instead.
+                    type: string
+                type: object
+              dns:
+                items:
+                  type: string
+                type: array
+              k8sAptSource:
+                description: |-
+                  K8sAptSource is the apt source line for the Kubernetes packages, e.g.
+                  https://nexus.example.com/repository/k8s.core.stable.v1.28. Empty keeps
+                  the public pkgs.k8s.io repository, which an isolated environment cannot
+                  reach; the Terraform baseline writes the site's mirror instead, so a worker
+                  the controller creates must write the same one.
+                type: string
+              k8sMinorRepo:
+                type: string
+              k8sVersion:
+                type: string
+              kernelModules:
+                description: |-
+                  KernelModules are loaded and persisted in
+                  /etc/modules-load.d/nodescale.conf before the sysctls are applied: a
+                  conntrack parameter silently does nothing without its module.
+                items:
+                  type: string
+                type: array
+              nicName:
+                type: string
+              ntpServers:
+                description: |-
+                  NTPServers are the chrony sources written into the guest, each as
+                  "server <host> iburst". Empty keeps the image's own configuration: the
+                  Terraform baseline sets the same list per cluster (ntp.servers), so a
+                  worker built by the controller should not silently use another source.
+                items:
+                  type: string
+                type: array
+              osPasswordHash:
+                type: string
+              osUser:
+                type: string
+              sshAllowedSources:
+                description: |-
+                  SSHAllowedSources are extra sshd AllowUsers patterns the worker admits,
+                  e.g. "*@10.99.96.64/26". The images ship a restrictive AllowUsers line
+                  (the Terraform baseline appends the same values from allowed_ssh_ips); a
+                  worker that omits this list keeps the image's list, which may not include
+                  the operator's network.
+                items:
+                  type: string
+                type: array
+              sshAuthorizedKey:
+                type: string
+              sshAuthorizedKeysRef:
+                description: |-
+                  SSHAuthorizedKeysRef names a ConfigMap or Secret key holding public
+                  keys, one per line. They are added to the inline sshAuthorizedKey, so an
+                  operator can rotate a key in the store without editing the pool object;
+                  blank lines and lines starting with # are ignored. The keys still travel
+                  in the guest user-data (that is how cloud-init installs them), so this
+                  keeps them out of a widely readable CR, not off the VM.
+                properties:
+                  key:
+                    description: Key is the data key holding the value.
+                    type: string
+                  kind:
+                    description: |-
+                      Kind is ConfigMap (the default) or Secret. A CA bundle is public and
+                      belongs in a ConfigMap; Secret is accepted for installs that keep all
+                      their configuration in one store.
+                    enum:
+                    - ConfigMap
+                    - Secret
+                    type: string
+                  name:
+                    description: Name is the object name.
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace defaults to the namespace of the K8sWorkerPool, and to the
+                      controller's own namespace when the pool is cluster-scoped (which it is):
+                      that is where the chart puts the objects an installation shares. A
+                      reference from the installation-wide bootstrap ConfigMap always resolves
+                      in the controller's namespace.
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+              sysctls:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Sysctls are additional kernel parameters written to
+                  /etc/sysctl.d/99-zzz-nodescale.conf (later files win, so a pool value
+                  overrides the image's). The Kubernetes-required ones (bridge-nf-call,
+                  ip_forward) are always written and do not belong here.
+                type: object
+            type: object
+            x-kubernetes-validations:
+            - message: 'K8sWorkerProfile spec is immutable: create a new profile and
+                point spec.profileRef at it'
+              rule: self == oldSelf
+          status:
+            description: K8sWorkerProfileStatus is the observed state of a profile.
+            properties:
+              conditions:
+                description: Conditions carry anything the controller needs to say
+                  about the profile.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              pools:
+                description: Pools names the K8sWorkerPools that reference this profile.
+                items:
+                  type: string
+                type: array
+              revision:
+                description: |-
+                  Revision is the hash of spec, so a worker (and the pool) can say which
+                  exact declaration it was built from.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
