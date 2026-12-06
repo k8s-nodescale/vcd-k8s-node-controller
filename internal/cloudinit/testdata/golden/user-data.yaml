@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.7.1 hash=594359789006
+# render=0.8.0 hash=16dba9e7ba98
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -8,6 +8,16 @@ users:
   - name: ubuntu
     groups: [sudo]
     shell: /bin/bash
+    # The Terraform path passes vm_user_displayname; the same value here keeps
+    # the account's GECOS identical whichever path built the worker.
+    gecos: "cluster admin"
+    # Pinned, because useradd's allocation depends on creation order: the
+    # Terraform path creates another account first, so the same image produced
+    # uid 1003 there and 1002 here.
+    uid: 1002
+    # cloud-init cannot set a gid; the group is created in bootcmd with the
+    # declared one, and this makes it the account's primary group.
+    primary_group: ubuntu
     # cloud-init locks the account when a passwd hash is set unless this is
     # false; a locked account cannot authenticate for sudo, which the operator
     # needs on a guest that failed a stage.
@@ -38,6 +48,12 @@ package_upgrade: false
 # customization-phases.md §4.2 - work that can fail slowly or needs a retry
 # belongs in a systemd unit, not here.
 bootcmd:
+  # The account's group must exist before the users module runs, and cloud-init
+  # offers no gid field: create it with the declared id. Already a group is not
+  # an error - the id is then whatever the image had (a collision the image
+  # itself would have reported).
+  - |
+    groupadd -g 1003 ubuntu 2>/dev/null || true
   # The Terraform baseline owns /etc/netplan/01-netplan.yaml from cloud-init and
   # deletes the image's 50-cloud-init.yaml there; vCD's own 99-netcfg-vmware.yaml
   # is left as the customization engine wrote it. Same file and same removal
@@ -635,7 +651,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.7.1 hash=594359789006"
+      log "starting prerequisites render=0.8.0 hash=16dba9e7ba98"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -894,7 +910,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.7.1 hash=594359789006"
+      log "starting join render=0.8.0 hash=16dba9e7ba98"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

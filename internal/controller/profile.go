@@ -26,10 +26,11 @@ import (
 )
 
 // ProfileReconcileAnnotation asks the controller to replace every worker whose
-// OS configuration does not match spec.profileRef, one at a time. It is only a
-// request: the operator sets it (the page does), the controller drains and
-// recreates one worker per pass, and clears the annotation when every worker
-// matches. It never happens on its own.
+// OS configuration does not match spec.profileRef, one at a time. Its value is
+// the profile the operator approved - the name written when the page asked -
+// so the request cannot silently follow a later spec.profileRef change: the
+// controller refuses a request whose target is no longer the pool's profile.
+// The request is cleared when every worker matches. It never happens on its own.
 const ProfileReconcileAnnotation = "k8s-nodescale.github.io/profile-reconcile"
 
 // ProfileDriftCondition says the pool holds workers built from a profile other
@@ -96,7 +97,14 @@ func (r *WorkerPoolReconciler) setProfileCondition(pool *infrav1.K8sWorkerPool, 
 }
 
 func profileReconcileRequested(pool *infrav1.K8sWorkerPool) bool {
-	return pool.Annotations[ProfileReconcileAnnotation] != ""
+	return profileReconcileTarget(pool) != ""
+}
+
+// profileReconcileTarget is the profile the request was approved for. An
+// annotation written by an older version (or by hand) is a value that names no
+// profile, and is refused rather than guessed at.
+func profileReconcileTarget(pool *infrav1.K8sWorkerPool) string {
+	return pool.Annotations[ProfileReconcileAnnotation]
 }
 
 // allowProfileReconcile reports whether this pool lets an operator replace the
@@ -245,9 +253,16 @@ func (r *WorkerPoolReconciler) reconcileProfileStep(
 		}
 	}
 
-	// Highest ordinal first, the same order a rolling resize uses.
+	// The rollout's order: spec.rollout.order decides (Descending by default,
+	// so the longest-lived worker moves last; Ascending moves wrk-01 first).
+	ascending := strings.EqualFold(pool.Spec.Rollout.Order, infrav1.RolloutOrderAscending)
 	sort.Slice(drifted, func(i, j int) bool {
-		return pool.Status.Nodes[drifted[i]].Name > pool.Status.Nodes[drifted[j]].Name
+		a := pool.Status.Nodes[drifted[i]].Name
+		b := pool.Status.Nodes[drifted[j]].Name
+		if ascending {
+			return a < b
+		}
+		return a > b
 	})
 	idx := drifted[0]
 	n := &pool.Status.Nodes[idx]

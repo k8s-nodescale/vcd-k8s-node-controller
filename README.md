@@ -301,6 +301,11 @@ metadata:
       apt nexus/ubuntu-noble · mirrors 8 · sysctls 1 · modules 1
 spec:
   osUser: kuberadm
+  # Optional, and declared so the account does not depend on creation order:
+  # the Terraform cloud-init passes the same ids and GECOS.
+  osUserUid: 1002
+  osUserGid: 1003
+  osUserGecos: cluster admin
   osPasswordHash: "$6$..."
   sshAuthorizedKey: "ssh-ed25519 ..."
   sshAllowedSources: ["*@10.99.96.0/26"]
@@ -355,8 +360,18 @@ from the pool's current profile:
 Reconcile is explicit and one worker at a time: the controller cordons and
 drains a worker, deletes its VM and Node, recreates it in the same slot with the
 same name and address from the current profile, waits for it to settle, then
-moves to the next. Nothing is replaced automatically. A ref change therefore
-never redeploys a worker by itself.
+moves to the next. The order is `spec.rollout.order` (`Descending` unless the
+pool says `Ascending`), the same rule a rolling resize uses - the profile
+reconcile does not invent a second one. Nothing is replaced automatically. A
+ref change therefore never redeploys a worker by itself.
+
+**The request names the profile it was approved for.** The
+`k8s-nodescale.github.io/profile-reconcile` annotation carries the profile name
+the page wrote, not a timestamp. If `spec.profileRef` moves to another profile
+while the request is pending or running, the controller stops, drops the
+request and reports `Ready=False/ProfileReconcileTargetChanged` naming both
+profiles: a replacement approved for one OS declaration is never applied to
+another. Start the reconcile again when the new declaration is the one meant.
 
 **Starting the reconcile is gated.** Replacing every diverged worker is
 destructive, so it is off by default and cannot be enabled from the page - the
@@ -373,8 +388,23 @@ offers no button; an annotation set by hand is refused and removed, with a
 `ProfileReconcileRefused` event, rather than firing later. With it true the
 button stays disabled until the operator ticks "I understand this replaces
 every diverged worker", and pressing it then asks to confirm the exact workers
-("replace 3 workers? wrk-01, wrk-02, wrk-03"). The sidecar enforces the same
-gate, so the checkbox is a second pair of eyes, not the permission.
+and the profile they are rebuilt from ("replace 3 workers with <profile>?
+wrk-01, wrk-02, wrk-03"). The sidecar enforces the same gate, so the checkbox
+is a second pair of eyes, not the permission.
+
+## The worker's CPU topology (vSphere)
+
+`spec.flavor.coresPerSocket` is the CPU topology vSphere creates the worker
+with: how many vCPUs share one socket. The installation decides the value - the
+Terraform module uses `cpu/2` - so a controller-built worker is the same machine
+as a Terraform-built one. Zero keeps the platform default. The controller sets
+`NumCoresPerSocket` at clone time and reports it back, so a difference is a
+shape difference like a vCPU count: the worker is replaced rather than
+reconfigured in place.
+
+vCD does not manage this field. Its provider neither sets nor reports it, and
+the comparison treats an unreported topology as "no opinion", so a vCD pool is
+unaffected even if the value appears in its spec.
 
 ## Ingress pool membership
 

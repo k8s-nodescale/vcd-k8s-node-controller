@@ -403,6 +403,7 @@
           <div class="fl"><span>vCPU</span><b id="kCpus">&ndash;</b></div>
           <div class="fl"><span>RAM</span><b id="kMem">&ndash;</b></div>
           <div class="fl"><span>OS Disk</span><b id="kDisk">&ndash;</b></div>
+          <div class="fl"><span>Cores/socket</span><b id="kCores">&ndash;</b></div>
           <div class="fl"><span>Template</span><b id="kTemplate">&ndash;</b></div>
         </div>
         <div class="row" id="flavorActions" style="margin-top:10px">
@@ -1590,7 +1591,7 @@
     if (!state.reconcileConfirm) { conf.innerHTML = ""; return; }
     var names = state.reconcileConfirm;
     conf.innerHTML = '<span class="confirm">replace ' + names.length + " worker" + (names.length === 1 ? "" : "s") +
-      "? " + esc(names.join(", ")) + "</span> " +
+      (p.profile ? " with " + esc(p.profile) : "") + "? " + esc(names.join(", ")) + "</span> " +
       '<button class="ghost no" id="reconcileYes" title="replace them now, one at a time">replace</button> ' +
       '<button class="ghost" id="reconcileCancel">cancel</button>';
     document.getElementById("reconcileYes").onclick = function () {
@@ -1668,6 +1669,7 @@
     document.getElementById("kCpus").textContent = p.flavor.cpus || "–";
     document.getElementById("kMem").textContent = p.flavor.memoryMB ? p.flavor.memoryMB + " MB" : "–";
     document.getElementById("kDisk").textContent = p.flavor.osDiskGB ? p.flavor.osDiskGB + " GB" : "–";
+    document.getElementById("kCores").textContent = p.flavor.coresPerSocket || "platform default";
     document.getElementById("kTemplate").textContent = p.flavor.template || "–";
 
     var warn = document.getElementById("warning");

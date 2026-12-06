@@ -281,6 +281,9 @@ type VM struct {
 	PoweredOn bool
 	CPU       int32
 	MemoryMB  int32
+	// CoresPerSocket is the vSphere CPU topology, as the platform reports it.
+	// vCD does not manage it and leaves it zero.
+	CoresPerSocket int32
 	// DiskGB is the total capacity of all disks on the VM.
 	DiskGB int32
 	// UsedCPUMHz and UsedMemoryMB are what the platform measures this VM
@@ -318,6 +321,9 @@ type CreateVMSpec struct {
 	Template string
 	CPUs     int32
 	MemoryMB int32
+	// CoresPerSocket is the vSphere CPU topology (0 keeps the platform
+	// default). vCD ignores it.
+	CoresPerSocket int32
 
 	// OSDiskGB grows the cloned template's system disk (bus 0/unit 0) before
 	// the first power-on. Zero keeps the template size.

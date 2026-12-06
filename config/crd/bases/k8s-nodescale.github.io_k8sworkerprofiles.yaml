@@ -233,6 +233,25 @@ spec:
                 type: string
               osUser:
                 type: string
+              osUserGecos:
+                description: |-
+                  OSUserGecos is the account's display name (the GECOS field). The
+                  Terraform path passes vm_user_displayname; empty keeps the image's.
+                type: string
+              osUserGid:
+                format: int32
+                minimum: 0
+                type: integer
+              osUserUid:
+                description: |-
+                  OSUserUID and OSUserGID pin the account's numeric ids. Zero lets the
+                  guest allocate the next free ones, which depends on the order in which
+                  accounts are created - the Terraform path creates an extra account first,
+                  so the same image produced uid 1003 there and 1002 here. Declaring both
+                  values makes a worker identical whichever path built it.
+                format: int32
+                minimum: 0
+                type: integer
               sshAllowedSources:
                 description: |-
                   SSHAllowedSources are extra sshd AllowUsers patterns the worker admits,

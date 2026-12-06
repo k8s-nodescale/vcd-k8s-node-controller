@@ -24,7 +24,7 @@ import (
 
 // RenderVersion is bumped whenever the rendered output changes in a way that
 // matters to a running guest. It is stamped into every generated file.
-const RenderVersion = "0.7.1"
+const RenderVersion = "0.8.0"
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
@@ -59,6 +59,11 @@ type Params struct {
 	DNSServersLine string
 	OSUser         string
 	OSPasswordHash string
+	// OSUserUID and OSUserGID pin the account's numeric ids; zero lets the
+	// guest allocate them. OSUserGecos is the account's display name.
+	OSUserUID   int32
+	OSUserGID   int32
+	OSUserGecos string
 	// SSHAuthorizedKeys are installed for osUser, in order. The inline
 	// spec.bootstrap.sshAuthorizedKey comes first, then every key read from
 	// spec.bootstrap.sshAuthorizedKeysRef. Empty leaves cloud-init's users

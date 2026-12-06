@@ -8,6 +8,22 @@ users:
   - name: {{ .OSUser }}
     groups: [sudo]
     shell: /bin/bash
+    {{- if .OSUserGecos }}
+    # The Terraform path passes vm_user_displayname; the same value here keeps
+    # the account's GECOS identical whichever path built the worker.
+    gecos: "{{ .OSUserGecos }}"
+    {{- end }}
+    {{- if .OSUserUID }}
+    # Pinned, because useradd's allocation depends on creation order: the
+    # Terraform path creates another account first, so the same image produced
+    # uid 1003 there and 1002 here.
+    uid: {{ .OSUserUID }}
+    {{- end }}
+    {{- if .OSUserGID }}
+    # cloud-init cannot set a gid; the group is created in bootcmd with the
+    # declared one, and this makes it the account's primary group.
+    primary_group: {{ .OSUser }}
+    {{- end }}
     # cloud-init locks the account when a passwd hash is set unless this is
     # false; a locked account cannot authenticate for sudo, which the operator
     # needs on a guest that failed a stage.
@@ -61,6 +77,14 @@ package_upgrade: false
 # customization-phases.md §4.2 - work that can fail slowly or needs a retry
 # belongs in a systemd unit, not here.
 bootcmd:
+{{- if .OSUserGID }}
+  # The account's group must exist before the users module runs, and cloud-init
+  # offers no gid field: create it with the declared id. Already a group is not
+  # an error - the id is then whatever the image had (a collision the image
+  # itself would have reported).
+  - |
+    groupadd -g {{ .OSUserGID }} {{ .OSUser }} 2>/dev/null || true
+{{- end }}
   # The Terraform baseline owns /etc/netplan/01-netplan.yaml from cloud-init and
   # deletes the image's 50-cloud-init.yaml there; vCD's own 99-netcfg-vmware.yaml
   # is left as the customization engine wrote it. Same file and same removal

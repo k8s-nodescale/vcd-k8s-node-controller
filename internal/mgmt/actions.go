@@ -58,7 +58,10 @@ func (s *Server) ReconcileProfile(ctx context.Context, name string) error {
 			if p.Annotations == nil {
 				p.Annotations = map[string]string{}
 			}
-			p.Annotations[profileReconcileAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+			// The value is the declaration the operator approved: the profile
+			// name. The controller refuses it if spec.profileRef has changed
+			// since, instead of applying the new declaration unconfirmed.
+			p.Annotations[profileReconcileAnnotation] = p.Spec.ProfileRef
 			return nil
 		})
 }

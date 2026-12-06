@@ -23,6 +23,9 @@ func testParams() Params {
 		DNSServersLine: "192.0.2.53",
 		AptMirror:      "https://mirror.example.com/ubuntu-noble",
 		OSUser:         "ubuntu",
+		OSUserUID:      1002,
+		OSUserGID:      1003,
+		OSUserGecos:    "cluster admin",
 		K8sVersion:     "1.35.9-1.1",
 		K8sMinorRepo:   "v1.35",
 		JoinEndpoint:   "192.0.2.2:6443",
@@ -591,6 +594,32 @@ func TestSysctlCheckCoversEveryConfiguredKey(t *testing.T) {
 	ud, _ = mustRender(t, p)
 	if strings.Contains(ud, "for key in") {
 		t.Error("a pool without sysctls still emits the check loop")
+	}
+}
+
+// A declared account: the uid and GECOS sit in the users entry, the gid is a
+// group created before the users module runs (cloud-init has no gid field).
+func TestDeclaredAccountIDs(t *testing.T) {
+	ud, _ := mustRender(t, testParams())
+	for _, want := range []string{
+		"uid: 1002",
+		`gecos: "cluster admin"`,
+		"primary_group: ubuntu",
+		"groupadd -g 1003 ubuntu",
+	} {
+		if !strings.Contains(ud, want) {
+			t.Errorf("user-data is missing %q", want)
+		}
+	}
+
+	// The zero value keeps the old behaviour: no pinned ids, no group step.
+	p := testParams()
+	p.OSUserUID, p.OSUserGID, p.OSUserGecos = 0, 0, ""
+	ud, _ = mustRender(t, p)
+	for _, unwanted := range []string{"uid:", "gecos:", "primary_group:", "groupadd -g"} {
+		if strings.Contains(ud, unwanted) {
+			t.Errorf("user-data with unset ids still contains %q", unwanted)
+		}
 	}
 }
 

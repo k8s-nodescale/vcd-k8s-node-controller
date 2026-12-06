@@ -306,6 +306,18 @@ func (r *WorkerPoolReconciler) reconcile(ctx context.Context, before, pool *infr
 			}
 			return ctrl.Result{RequeueAfter: requeueProgressing}, nil
 		}
+		if target := profileReconcileTarget(pool); target != "" && target != profileName {
+			// The operator approved replacing these workers for another
+			// declaration. Carrying on would apply a change nobody confirmed.
+			r.clearProfileReconcileRequest(ctx, pool)
+			tm := fmt.Sprintf("the reconcile was approved for profile %q, but the pool now uses %q; nothing was replaced - start the reconcile again", target, profileName)
+			r.setCondition(pool, metav1.ConditionFalse, "ProfileReconcileTargetChanged", tm)
+			r.eventf(pool, corev1.EventTypeWarning, "ProfileReconcileTargetChanged", tm)
+			if err := r.flush(ctx, before, pool); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: requeueProgressing}, nil
+		}
 		msg := fmt.Sprintf("%d of %d workers were built from a different profile; scaling, healing and rollouts are blocked until an operator starts the profile reconcile",
 			len(drifted), len(pool.Status.Nodes))
 		r.setProfileCondition(pool, metav1.ConditionTrue, "ProfileMismatch", msg)
@@ -1359,6 +1371,9 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		DNSServersLine:         strings.Join(guest.DNS, " "),
 		OSUser:                 guest.OSUser,
 		OSPasswordHash:         guest.OSPasswordHash,
+		OSUserUID:              guest.OSUserUID,
+		OSUserGID:              guest.OSUserGID,
+		OSUserGecos:            guest.OSUserGecos,
 		SSHAuthorizedKeys:      guest.SSHAuthorizedKeys,
 		SSHAllowedSources:      guest.SSHAllowedSources,
 		K8sVersion:             guest.K8sVersion,
@@ -1388,15 +1403,16 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 	}
 
 	vm, err := prov.CreateVM(ctx, cloud.CreateVMSpec{
-		Name:       name,
-		IP:         ip,
-		Template:   pool.Spec.Flavor.Template,
-		CPUs:       pool.Spec.Flavor.CPUs,
-		MemoryMB:   pool.Spec.Flavor.MemoryMB,
-		OSDiskGB:   pool.Spec.Flavor.OSDiskGB,
-		Disks:      toCloudDisks(pool.Spec.Flavor.Disks),
-		Initscript: initscript,
-		UserData:   userData,
+		Name:           name,
+		IP:             ip,
+		Template:       pool.Spec.Flavor.Template,
+		CPUs:           pool.Spec.Flavor.CPUs,
+		MemoryMB:       pool.Spec.Flavor.MemoryMB,
+		CoresPerSocket: pool.Spec.Flavor.CoresPerSocket,
+		OSDiskGB:       pool.Spec.Flavor.OSDiskGB,
+		Disks:          toCloudDisks(pool.Spec.Flavor.Disks),
+		Initscript:     initscript,
+		UserData:       userData,
 		Metadata: map[string]string{
 			"managed-by": "vcd-nodescale",
 			"pool":       pool.Name,

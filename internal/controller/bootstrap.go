@@ -44,6 +44,9 @@ type guestBootstrap struct {
 	// they come from the pool or from the profile the pool references.
 	OSUser         string
 	OSPasswordHash string
+	OSUserUID      int32
+	OSUserGID      int32
+	OSUserGecos    string
 	NICName        string
 	DNS            []string
 
@@ -160,6 +163,9 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 	out := guestBootstrap{
 		OSUser:            spec.OSUser,
 		OSPasswordHash:    spec.OSPasswordHash,
+		OSUserUID:         spec.OSUserUID,
+		OSUserGID:         spec.OSUserGID,
+		OSUserGecos:       spec.OSUserGecos,
 		NICName:           spec.NICName,
 		DNS:               append([]string(nil), spec.DNS...),
 		K8sVersion:        spec.K8sVersion,

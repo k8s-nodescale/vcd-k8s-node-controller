@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -33,7 +32,8 @@ func requestProfileReconcile(t *testing.T, r *WorkerPoolReconciler, pool *infrav
 	if cur.Annotations == nil {
 		cur.Annotations = map[string]string{}
 	}
-	cur.Annotations[ProfileReconcileAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+	// The value is the approved profile's name, exactly as the page writes it.
+	cur.Annotations[ProfileReconcileAnnotation] = cur.Spec.ProfileRef
 	if err := r.Update(context.Background(), cur); err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,92 @@ func requestProfileReconcile(t *testing.T, r *WorkerPoolReconciler, pool *infrav
 // The reconcile replaces every diverged worker, so it runs only when the pool
 // itself allows it. A request made while the gate is closed is refused and
 // dropped, not queued to fire later.
+// The request names the declaration the operator approved. When spec.profileRef
+// moves to another profile the request is dropped, not applied to the new one.
+func TestProfileReconcileStopsWhenTheTargetChanged(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(2)
+	pool.Spec.ProfileRef = "pool-profile"
+	pool.Spec.ProfileReconcile.Allow = true
+	fc := &fakeCloud{vms: []cloud.VM{workerVM(1, "192.168.100.7"), workerVM(2, "192.168.100.8")}}
+	fk := &fakeKube{nodes: readyNodes("pool-wrk-01", "pool-wrk-02")}
+	r := newTestReconciler(t, fc, fk, pool)
+	if err := r.Create(ctx, &infrav1.K8sWorkerProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-profile"},
+		Spec:       pool.Spec.Bootstrap,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r, pool)
+	driftedPool(t, r, pool)
+
+	cur := getPool(t, r, pool)
+	if cur.Annotations == nil {
+		cur.Annotations = map[string]string{}
+	}
+	cur.Annotations[ProfileReconcileAnnotation] = "the-old-profile"
+	if err := r.Update(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	fc.deleted = nil
+
+	reconcileOnce(t, r, pool)
+
+	if len(fc.deleted) != 0 {
+		t.Fatalf("a request for another profile replaced workers: %v", fc.deleted)
+	}
+	cur = getPool(t, r, pool)
+	if _, ok := cur.Annotations[ProfileReconcileAnnotation]; ok {
+		t.Fatal("the stale request stayed on the pool")
+	}
+	var msg, reason string
+	for _, c := range cur.Status.Conditions {
+		if c.Type == "Ready" {
+			reason, msg = c.Reason, c.Message
+		}
+	}
+	if reason != "ProfileReconcileTargetChanged" || !strings.Contains(msg, "the-old-profile") || !strings.Contains(msg, "pool-profile") {
+		t.Fatalf("Ready = %s %q, want ProfileReconcileTargetChanged naming both profiles", reason, msg)
+	}
+
+	// A request for the current profile runs.
+	requestProfileReconcile(t, r, pool)
+	reconcileOnce(t, r, pool)
+	if len(fc.deleted) != 1 || fc.deleted[0] != "vm-pool-wrk-02" {
+		t.Fatalf("deleted = %v, want [vm-pool-wrk-02]", fc.deleted)
+	}
+}
+
+// The replacement order is the rollout's, not a second rule of its own.
+func TestProfileReconcileFollowsTheRolloutOrder(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(3)
+	pool.Spec.ProfileRef = "pool-profile"
+	pool.Spec.ProfileReconcile.Allow = true
+	pool.Spec.Rollout.Order = infrav1.RolloutOrderAscending
+	fc := &fakeCloud{vms: []cloud.VM{
+		workerVM(1, "192.168.100.7"), workerVM(2, "192.168.100.8"), workerVM(3, "192.168.100.9"),
+	}}
+	fk := &fakeKube{nodes: readyNodes("pool-wrk-01", "pool-wrk-02", "pool-wrk-03")}
+	r := newTestReconciler(t, fc, fk, pool)
+	if err := r.Create(ctx, &infrav1.K8sWorkerProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-profile"},
+		Spec:       pool.Spec.Bootstrap,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r, pool)
+	driftedPool(t, r, pool)
+	requestProfileReconcile(t, r, pool)
+	fc.deleted = nil
+
+	reconcileOnce(t, r, pool)
+
+	if len(fc.deleted) != 1 || fc.deleted[0] != "vm-pool-wrk-01" {
+		t.Fatalf("deleted = %v, want [vm-pool-wrk-01] with rollout.order=Ascending", fc.deleted)
+	}
+}
+
 func TestProfileReconcileIsRefusedUntilAllowedOnTheObject(t *testing.T) {
 	ctx := context.Background()
 	pool := testPool(2)

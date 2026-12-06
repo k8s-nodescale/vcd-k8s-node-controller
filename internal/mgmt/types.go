@@ -123,10 +123,13 @@ type Volume struct {
 
 // Flavor is the shape the pool asks for.
 type Flavor struct {
-	CPUs     int32  `json:"cpus"`
-	MemoryMB int32  `json:"memoryMB"`
-	OSDiskGB int32  `json:"osDiskGB,omitempty"`
-	Template string `json:"template,omitempty"`
+	CPUs     int32 `json:"cpus"`
+	MemoryMB int32 `json:"memoryMB"`
+	OSDiskGB int32 `json:"osDiskGB,omitempty"`
+	// CoresPerSocket is the vSphere CPU topology spec.flavor declares; zero
+	// means the platform default and is what vCD pools carry.
+	CoresPerSocket int32  `json:"coresPerSocket,omitempty"`
+	Template       string `json:"template,omitempty"`
 	// Disks are the data disks of the pool's spec, by unit number. The page
 	// edits their sizes, so it needs the current values and the identity the
 	// controller uses.

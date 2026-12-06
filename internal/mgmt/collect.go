@@ -354,10 +354,11 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 		AllowLastWorker: p.Spec.ScaleDown.AllowLastWorker,
 		DeleteWorkers:   append([]string(nil), p.Spec.ScaleDown.DeleteWorkers...),
 		Flavor: Flavor{
-			CPUs:     p.Spec.Flavor.CPUs,
-			MemoryMB: p.Spec.Flavor.MemoryMB,
-			OSDiskGB: p.Spec.Flavor.OSDiskGB,
-			Template: p.Spec.Flavor.Template,
+			CPUs:           p.Spec.Flavor.CPUs,
+			MemoryMB:       p.Spec.Flavor.MemoryMB,
+			OSDiskGB:       p.Spec.Flavor.OSDiskGB,
+			CoresPerSocket: p.Spec.Flavor.CoresPerSocket,
+			Template:       p.Spec.Flavor.Template,
 		},
 		Nodes: []Node{},
 	}

@@ -239,7 +239,7 @@ func TestReconcileProfileIsGatedOnTheObject(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Name: "kion-web-dev"}, got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Annotations[profileReconcileAnnotation] == "" {
-		t.Fatal("the allowed action did not write the request annotation")
+	if got.Annotations[profileReconcileAnnotation] != "pool-profile" {
+		t.Fatalf("request annotation = %q, want the approved profile name", got.Annotations[profileReconcileAnnotation])
 	}
 }

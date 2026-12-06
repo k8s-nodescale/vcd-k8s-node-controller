@@ -448,6 +448,9 @@ func vmInfoFromMO(m *mo.VirtualMachine) cloud.VM {
 	if m.Config != nil {
 		out.CPU = m.Config.Hardware.NumCPU
 		out.MemoryMB = m.Config.Hardware.MemoryMB
+		if m.Config.Hardware.NumCoresPerSocket != nil {
+			out.CoresPerSocket = *m.Config.Hardware.NumCoresPerSocket
+		}
 		out.DiskGB, out.OSDiskGB, out.DataDisks = diskState(m.Config.Hardware.Device)
 		ann := decodeAnnotation(m.Config.Annotation)
 		metadata := make(map[string]string, len(ann.Metadata)+2)
@@ -571,6 +574,13 @@ func (p *Provider) CreateVM(ctx context.Context, spec cloud.CreateVMSpec) (cloud
 		DeviceChange: []types.BaseVirtualDeviceConfigSpec{
 			&types.VirtualDeviceConfigSpec{Operation: types.VirtualDeviceConfigSpecOperationEdit, Device: nics[0]},
 		},
+	}
+	if spec.CoresPerSocket > 0 {
+		// The Terraform module pins num_cores_per_socket; a worker cloned by
+		// the controller must present the same topology, or the two paths
+		// produce different machines from one image.
+		cores := spec.CoresPerSocket
+		cfg.NumCoresPerSocket = &cores
 	}
 
 	dsRef := ds.Reference()

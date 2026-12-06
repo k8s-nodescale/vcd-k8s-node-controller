@@ -301,8 +301,26 @@ type RolloutPolicy struct {
 
 // BootstrapConfig carries the OS-level inputs for generated cloud-init.
 type BootstrapConfig struct {
-	OSUser           string `json:"osUser,omitempty"`
-	OSPasswordHash   string `json:"osPasswordHash,omitempty"`
+	OSUser         string `json:"osUser,omitempty"`
+	OSPasswordHash string `json:"osPasswordHash,omitempty"`
+
+	// OSUserUID and OSUserGID pin the account's numeric ids. Zero lets the
+	// guest allocate the next free ones, which depends on the order in which
+	// accounts are created - the Terraform path creates an extra account first,
+	// so the same image produced uid 1003 there and 1002 here. Declaring both
+	// values makes a worker identical whichever path built it.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	OSUserUID int32 `json:"osUserUid,omitempty"`
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	OSUserGID int32 `json:"osUserGid,omitempty"`
+
+	// OSUserGecos is the account's display name (the GECOS field). The
+	// Terraform path passes vm_user_displayname; empty keeps the image's.
+	// +optional
+	OSUserGecos string `json:"osUserGecos,omitempty"`
+
 	SSHAuthorizedKey string `json:"sshAuthorizedKey,omitempty"`
 
 	// SSHAuthorizedKeysRef names a ConfigMap or Secret key holding public
@@ -486,6 +504,15 @@ type NodeFlavor struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	OSDiskGB int32 `json:"osDiskGB,omitempty"`
+
+	// CoresPerSocket is the CPU topology vSphere creates the worker with: how
+	// many vCPUs share one socket. Zero keeps the platform default. The
+	// installation decides the value - the Terraform module uses cpu/2 - so a
+	// worker built by the controller gets the same topology as one built by
+	// Terraform. vCD does not manage this field and ignores it.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	CoresPerSocket int32 `json:"coresPerSocket,omitempty"`
 
 	// Template is the vCD catalog template name.
 	Template string `json:"template,omitempty"`
@@ -951,6 +978,10 @@ type FlavorStatus struct {
 	CPUs     int32 `json:"cpus,omitempty"`
 	MemoryMB int32 `json:"memoryMB,omitempty"`
 	OSDiskGB int32 `json:"osDiskGB,omitempty"`
+	// CoresPerSocket is what the platform reports. Empty means "no opinion":
+	// vCD never fills it, so a spec value there does not turn into work.
+	// +optional
+	CoresPerSocket int32 `json:"coresPerSocket,omitempty"`
 	// Disks are the data disks, by unit number. They are compared with
 	// spec.flavor.disks on every pass, so raising one is a rollout like any
 	// other compute change and a reduction is a recreate.

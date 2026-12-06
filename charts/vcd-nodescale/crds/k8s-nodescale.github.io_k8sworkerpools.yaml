@@ -249,6 +249,25 @@ spec:
                     type: string
                   osUser:
                     type: string
+                  osUserGecos:
+                    description: |-
+                      OSUserGecos is the account's display name (the GECOS field). The
+                      Terraform path passes vm_user_displayname; empty keeps the image's.
+                    type: string
+                  osUserGid:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  osUserUid:
+                    description: |-
+                      OSUserUID and OSUserGID pin the account's numeric ids. Zero lets the
+                      guest allocate the next free ones, which depends on the order in which
+                      accounts are created - the Terraform path creates an extra account first,
+                      so the same image produced uid 1003 there and 1002 here. Declaring both
+                      values makes a worker identical whichever path built it.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   sshAllowedSources:
                     description: |-
                       SSHAllowedSources are extra sshd AllowUsers patterns the worker admits,
@@ -356,6 +375,16 @@ spec:
                   source of truth for a rollout: a worker whose VM does not match it is a
                   resize candidate (see spec.rollout).
                 properties:
+                  coresPerSocket:
+                    description: |-
+                      CoresPerSocket is the CPU topology vSphere creates the worker with: how
+                      many vCPUs share one socket. Zero keeps the platform default. The
+                      installation decides the value - the Terraform module uses cpu/2 - so a
+                      worker built by the controller gets the same topology as one built by
+                      Terraform. vCD does not manage this field and ignores it.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   cpus:
                     format: int32
                     minimum: 1
@@ -1099,6 +1128,12 @@ spec:
                         Flavor is what the VM actually runs with, read back from vCD. It is the
                         rollout's observed side: spec.flavor is the desired side.
                       properties:
+                        coresPerSocket:
+                          description: |-
+                            CoresPerSocket is what the platform reports. Empty means "no opinion":
+                            vCD never fills it, so a spec value there does not turn into work.
+                          format: int32
+                          type: integer
                         cpus:
                           format: int32
                           type: integer
@@ -1279,6 +1314,12 @@ spec:
                       it: the observed side of spec.flavor. The rollout compares the two and asks
                       for work only where they differ.
                     properties:
+                      coresPerSocket:
+                        description: |-
+                          CoresPerSocket is what the platform reports. Empty means "no opinion":
+                          vCD never fills it, so a spec value there does not turn into work.
+                        format: int32
+                        type: integer
                       cpus:
                         format: int32
                         type: integer
