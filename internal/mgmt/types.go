@@ -65,17 +65,17 @@ type Allocatable struct {
 
 // Node is one row of the table.
 type Node struct {
-	Name       string `json:"name"`
+	Name string `json:"name"`
 	// Profile is the K8sWorkerProfile this worker was built from;
 	// ProfileMismatch is true when it differs from the pool's current ref.
 	Profile string `json:"profile,omitempty"`
 	// +optional
-	ProfileMismatch bool `json:"profileMismatch,omitempty"`
-	NodeName   string `json:"nodeName,omitempty"`
-	Phase      string `json:"phase"`
-	IP         string `json:"ip,omitempty"`
-	ProviderID string `json:"providerID,omitempty"`
-	Ready      bool   `json:"ready"`
+	ProfileMismatch bool   `json:"profileMismatch,omitempty"`
+	NodeName        string `json:"nodeName,omitempty"`
+	Phase           string `json:"phase"`
+	IP              string `json:"ip,omitempty"`
+	ProviderID      string `json:"providerID,omitempty"`
+	Ready           bool   `json:"ready"`
 	// Cordoned is true when the Kubernetes Node is unschedulable, which is a
 	// state a Ready worker is in during every rollout and whenever an operator
 	// parks one.
@@ -210,6 +210,9 @@ type Pool struct {
 	// profile. Scaling, healing and rollouts are blocked until an operator
 	// starts the reconcile, so the page offers that action.
 	ProfileDrift bool `json:"profileDrift,omitempty"`
+	// AllowProfileReconcile is spec.profileReconcile.allow: whether the page
+	// may start that reconcile. The page can read it but never change it.
+	AllowProfileReconcile bool `json:"allowProfileReconcile,omitempty"`
 	// Busy is set while an operation is in flight; the page disables every
 	// action and says what is running.
 	Busy string `json:"busy,omitempty"`
@@ -305,11 +308,6 @@ type Fit struct {
 // written to it, and its own share, so the page only paints.
 type Datastore struct {
 	Name       string `json:"name"`
-	// Profile is the K8sWorkerProfile this worker was built from;
-	// ProfileMismatch is true when it differs from the pool's current ref.
-	Profile string `json:"profile,omitempty"`
-	// +optional
-	ProfileMismatch bool `json:"profileMismatch,omitempty"`
 	Default    bool   `json:"default,omitempty"`
 	CapacityMB int64  `json:"capacityMB,omitempty"`
 	UsedMB     int64  `json:"usedMB,omitempty"`

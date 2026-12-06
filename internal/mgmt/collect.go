@@ -384,6 +384,7 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 			break
 		}
 	}
+	view.AllowProfileReconcile = p.Spec.ProfileReconcile.Allow
 	view.Busy = busyReason(p)
 	view.Preflight = p.Spec.Capacity.Preflight == nil || *p.Spec.Capacity.Preflight
 
@@ -456,10 +457,10 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 	for i := range p.Status.Nodes {
 		n := &p.Status.Nodes[i]
 		row := Node{
-			Name:       n.Name,
-			NodeName:   n.NodeName,
-			Phase:      string(n.Phase),
-			IP:         n.IP,
+			Name:            n.Name,
+			NodeName:        n.NodeName,
+			Phase:           string(n.Phase),
+			IP:              n.IP,
 			ProviderID:      n.ProviderID,
 			Deleting:        removing[n.Name],
 			Profile:         n.Profile,

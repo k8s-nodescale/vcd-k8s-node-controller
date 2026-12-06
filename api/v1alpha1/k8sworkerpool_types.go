@@ -109,6 +109,13 @@ type K8sWorkerPoolSpec struct {
 	// +optional
 	ProfileRef string `json:"profileRef,omitempty"`
 
+	// ProfileReconcile gates the operator-initiated replacement of workers
+	// built from another profile. The zero value refuses it: replacing every
+	// diverged worker is destructive, so it is allowed only by an explicit
+	// change to this object (kubectl), never from the page.
+	// +optional
+	ProfileReconcile ProfileReconcilePolicy `json:"profileReconcile,omitempty"`
+
 	// Flavor describes the compute and disk shape of a worker. It is the
 	// source of truth for a rollout: a worker whose VM does not match it is a
 	// resize candidate (see spec.rollout).
@@ -167,6 +174,17 @@ type K8sWorkerPoolSpec struct {
 	// The zero value keeps the check on.
 	// +optional
 	Capacity CapacityPolicy `json:"capacity,omitempty"`
+}
+
+// ProfileReconcilePolicy gates the operator-initiated profile reconcile: the
+// replacement, one at a time, of every worker built from a profile other than
+// spec.profileRef.
+type ProfileReconcilePolicy struct {
+	// Allow permits the page to start the reconcile. It is false by default and
+	// can only be changed on the object itself (kubectl), the same way
+	// scaleDown.allowLastWorker is: the action replaces every diverged worker.
+	// +optional
+	Allow bool `json:"allow,omitempty"`
 }
 
 // CapacityPolicy controls the pre-flight check against the vDC's capacity.
@@ -1043,7 +1061,7 @@ type K8sWorkerProfile struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="K8sWorkerProfile spec is immutable: create a new profile and point spec.profileRef at it"
-	Spec   BootstrapConfig         `json:"spec,omitempty"`
+	Spec   BootstrapConfig        `json:"spec,omitempty"`
 	Status K8sWorkerProfileStatus `json:"status,omitempty"`
 }
 

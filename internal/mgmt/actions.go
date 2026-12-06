@@ -50,6 +50,11 @@ func (s *Server) ReconcileProfile(ctx context.Context, name string) error {
 			if profileDriftReason(p) == "" {
 				return fmt.Errorf("%w: every worker already matches the profile", ErrInvalid)
 			}
+			// The gate lives on the object, like scaleDown.allowLastWorker: the
+			// page may not enable the action it is about to take.
+			if !p.Spec.ProfileReconcile.Allow {
+				return fmt.Errorf("%w: profile reconcile is disabled for this pool: set spec.profileReconcile.allow=true with kubectl", ErrInvalid)
+			}
 			if p.Annotations == nil {
 				p.Annotations = map[string]string{}
 			}

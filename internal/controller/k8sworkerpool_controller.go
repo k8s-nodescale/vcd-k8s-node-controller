@@ -283,6 +283,29 @@ func (r *WorkerPoolReconciler) reconcile(ctx context.Context, before, pool *infr
 	seedAdoptedProfiles(pool, adopted, profileName, profileRev)
 	drifted := driftedWorkers(pool.Status.Nodes, profileName, profileRev)
 	if len(drifted) > 0 {
+		// This branch returns before the readiness pass, so publish the phases
+		// a live Node proves: without it a worker that is Ready in the cluster
+		// keeps the Provisioning phase for as long as the drift lasts.
+		r.publishLivePhases(ctx, pool)
+		if !allowProfileReconcile(pool) {
+			if profileReconcileRequested(pool) {
+				// Refuse rather than queue: the request cannot run while the
+				// gate is closed, and a request set with kubectl must not fire
+				// silently later.
+				r.clearProfileReconcileRequest(ctx, pool)
+				r.eventf(pool, corev1.EventTypeWarning, "ProfileReconcileRefused",
+					"profile reconcile was requested but spec.profileReconcile.allow is false; set it with kubectl to enable the action")
+			}
+			msg := fmt.Sprintf("%d of %d workers were built from a different profile; scaling, healing and rollouts are blocked, and profile reconcile is disabled for this pool (spec.profileReconcile.allow=false)",
+				len(drifted), len(pool.Status.Nodes))
+			r.setProfileCondition(pool, metav1.ConditionTrue, "ProfileMismatch", msg)
+			r.setCondition(pool, metav1.ConditionFalse, "ProfileDrift", msg)
+			r.eventf(pool, corev1.EventTypeWarning, "ProfileDrift", msg)
+			if err := r.flush(ctx, before, pool); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: requeueProgressing}, nil
+		}
 		msg := fmt.Sprintf("%d of %d workers were built from a different profile; scaling, healing and rollouts are blocked until an operator starts the profile reconcile",
 			len(drifted), len(pool.Status.Nodes))
 		r.setProfileCondition(pool, metav1.ConditionTrue, "ProfileMismatch", msg)

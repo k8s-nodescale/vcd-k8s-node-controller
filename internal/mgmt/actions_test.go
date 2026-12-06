@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -193,5 +194,52 @@ func TestSetPreflightWritesTheSpec(t *testing.T) {
 	}
 	if got.Spec.Capacity.Preflight == nil || *got.Spec.Capacity.Preflight {
 		t.Fatalf("preflight = %v, want false", got.Spec.Capacity.Preflight)
+	}
+}
+
+// The profile reconcile replaces every diverged worker, so the sidecar refuses
+// it unless the pool itself allows it: the page cannot enable the action it is
+// about to take, the same rule as scaleDown.allowLastWorker.
+func TestReconcileProfileIsGatedOnTheObject(t *testing.T) {
+	ctx := context.Background()
+	pool := testPool(3)
+	pool.Spec.ProfileRef = "pool-profile"
+	pool.Status.Conditions = []metav1.Condition{{
+		Type:    profileDriftCondition,
+		Status:  metav1.ConditionTrue,
+		Reason:  "ProfileMismatch",
+		Message: "2 of 3 workers were built from a different profile",
+	}}
+	c := fake.NewClientBuilder().
+		WithScheme(testScheme(t)).
+		WithObjects(pool).
+		WithStatusSubresource(&infrav1.K8sWorkerPool{}).
+		Build()
+	s := &Server{Client: c}
+
+	err := s.ReconcileProfile(ctx, "kion-web-dev")
+	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "profileReconcile.allow") {
+		t.Fatalf("err = %v, want ErrInvalid naming the gate", err)
+	}
+	got := &infrav1.K8sWorkerPool{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "kion-web-dev"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Annotations[profileReconcileAnnotation]; ok {
+		t.Fatal("a refused action still wrote the request annotation")
+	}
+
+	got.Spec.ProfileReconcile.Allow = true
+	if err := c.Update(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReconcileProfile(ctx, "kion-web-dev"); err != nil {
+		t.Fatalf("allowed reconcile: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "kion-web-dev"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Annotations[profileReconcileAnnotation] == "" {
+		t.Fatal("the allowed action did not write the request annotation")
 	}
 }

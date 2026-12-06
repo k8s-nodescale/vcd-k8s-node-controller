@@ -22,6 +22,7 @@ import (
 	infrav1 "github.com/k8s-nodescale/vcd-k8s-node-controller/api/v1alpha1"
 	"github.com/k8s-nodescale/vcd-k8s-node-controller/internal/cloud"
 	"github.com/k8s-nodescale/vcd-k8s-node-controller/internal/ipam"
+	"github.com/k8s-nodescale/vcd-k8s-node-controller/internal/kube"
 )
 
 // ProfileReconcileAnnotation asks the controller to replace every worker whose
@@ -98,6 +99,59 @@ func profileReconcileRequested(pool *infrav1.K8sWorkerPool) bool {
 	return pool.Annotations[ProfileReconcileAnnotation] != ""
 }
 
+// allowProfileReconcile reports whether this pool lets an operator replace the
+// workers built from another profile. The zero value refuses: the action
+// replaces every diverged worker, so enabling it takes a change to the object
+// itself, never a click in the page.
+func allowProfileReconcile(pool *infrav1.K8sWorkerPool) bool {
+	return pool.Spec.ProfileReconcile.Allow
+}
+
+// publishLivePhases refreshes the phases a live Node proves while the drift
+// block returns before the readiness pass. It never starts, stops or times out
+// provisioning: refreshReadiness stays the only owner of those transitions, so
+// a slow guest is still bounded by spec.provisioning.timeout.
+func (r *WorkerPoolReconciler) publishLivePhases(ctx context.Context, pool *infrav1.K8sWorkerPool) {
+	nodes, err := r.Kube.ListNodes(ctx)
+	if err != nil {
+		return
+	}
+	byName := make(map[string]kube.NodeInfo, len(nodes))
+	for _, n := range nodes {
+		byName[strings.ToLower(n.Name)] = n
+	}
+	for i := range pool.Status.Nodes {
+		st := &pool.Status.Nodes[i]
+		// A slot that is being deleted, parked, queued or resized carries a
+		// phase the operator or the watchdog set; a live Node must not undo it.
+		if st.DeleteStartedAt != nil || st.Phase == infrav1.NodePhaseMissing ||
+			st.Phase == infrav1.NodePhaseQueued || st.Phase == infrav1.NodePhaseFailed ||
+			st.Resize != nil {
+			continue
+		}
+		info, ok := byName[strings.ToLower(st.Name)]
+		if !ok {
+			continue
+		}
+		st.NodeName = info.Name
+		if info.Ready {
+			st.Phase = infrav1.NodePhaseReady
+			st.K8sReady = true
+			st.Message = ""
+			st.ProvisioningStartedAt = nil
+			if info.KubeletVersion != "" {
+				st.KubeletVersion = info.KubeletVersion
+			}
+			continue
+		}
+		if st.Phase == infrav1.NodePhaseProvisioning || st.Phase == infrav1.NodePhaseJoining {
+			st.Phase = infrav1.NodePhaseJoining
+			st.K8sReady = false
+			st.Message = "node registered, waiting for Ready"
+		}
+	}
+}
+
 // clearProfileReconcileRequest removes the annotation through a merge patch:
 // status updates do not carry metadata, so the request would otherwise stay on
 // the object forever.
@@ -107,11 +161,17 @@ func (r *WorkerPoolReconciler) clearProfileReconcileRequest(ctx context.Context,
 	}
 	base := pool.DeepCopy()
 	delete(pool.Annotations, ProfileReconcileAnnotation)
-	if err := r.Patch(ctx, pool, client.MergeFrom(base)); err != nil {
+	// Patch a copy: the API server answers a patch with the stored object, and
+	// the stored status is one pass behind the phases this pass has already
+	// published. Decoding it into pool would undo them, and the flush that
+	// follows would then find nothing to write.
+	patched := pool.DeepCopy()
+	if err := r.Patch(ctx, patched, client.MergeFrom(base)); err != nil {
 		// Not fatal: the condition already says the work is done, and the next
 		// pass retries the removal.
 		return
 	}
+	pool.ResourceVersion = patched.ResourceVersion
 }
 
 // seedAdoptedProfiles records the current profile on workers that entered
@@ -253,6 +313,14 @@ func (r *WorkerPoolReconciler) reconcileProfileStep(
 		return true, ctrl.Result{}, err
 	}
 
+	// The flush before the create decoded the object back from the server, so
+	// the pointer taken above no longer points into pool.Status.Nodes. Take the
+	// slot again: without it the new provider id and profile are written into a
+	// detached copy and the worker keeps its old profile forever.
+	if again := statusNode(pool, n.Name); again != nil {
+		n = again
+	}
+
 	n.ProviderID = vm.ID
 	n.BootstrapTokenID = tok
 	n.Phase = infrav1.NodePhaseProvisioning
@@ -276,6 +344,16 @@ func (r *WorkerPoolReconciler) reconcileProfileStep(
 		return true, ctrl.Result{}, err
 	}
 	return true, ctrl.Result{RequeueAfter: requeueProgressing}, nil
+}
+
+// statusNode finds a worker's status entry by name.
+func statusNode(pool *infrav1.K8sWorkerPool, name string) *infrav1.WorkerNodeStatus {
+	for i := range pool.Status.Nodes {
+		if pool.Status.Nodes[i].Name == name {
+			return &pool.Status.Nodes[i]
+		}
+	}
+	return nil
 }
 
 func containsInt(xs []int, v int) bool {

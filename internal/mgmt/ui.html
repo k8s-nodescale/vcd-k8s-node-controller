@@ -327,6 +327,12 @@
             padding: 10px 12px; background: rgba(179, 92, 0, .10); }
   .banner strong { display: block; margin-bottom: 3px; color: var(--warn); }
   .banner code { font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  /* the destructive reconcile: a checkbox, then a confirmation naming the
+     workers, and nothing at all while the object gate is closed */
+  .recgate { margin-top: 8px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .recgate .flag.change { text-transform: none; letter-spacing: 0; }
+  #reconcileLock { color: var(--warn); line-height: 1.55; }
+  #reconcileLock code { display: inline-block; margin-top: 3px; font-size: 11.5px; }
   /* one block per K8sWorkerPool, stacked when there is more than one */
   .poolblock { margin-top: 14px; }
   .poolblock + .poolblock { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -455,7 +461,12 @@
     <div class="banner" id="warning" role="alert">
       <strong>the pool is not being reconciled</strong>
       <code id="warningText"></code>
-      <button class="ghost" id="reconcileProfile" style="display:none;margin-top:8px" title="replace the workers one by one so they match spec.profileRef">reconcile profile</button>
+      <div class="recgate" id="reconcileGate" style="display:none">
+        <span id="reconcileLock" class="small" style="display:none"></span>
+        <label class="flag change" id="reconcileAck"><input type="checkbox" id="reconcileAckBox">I understand this replaces every diverged worker</label>
+        <button class="ghost" id="reconcileProfile" disabled title="replace the workers one by one so they match spec.profileRef">reconcile profile</button>
+        <span id="reconcileConfirm"></span>
+      </div>
     </div>
   </section>
 
@@ -495,7 +506,7 @@
   var state = { pools: [], current: null, stamp: "", stale: false, me: null, draft: null,
                 flavorDraft: null, flavorEdit: false, pendingDelete: null, diskDraft: null,
                 pendingDisks: null, fitOpen: false, perCore: null, perCoreAt: 0,
-                pendingReplicas: null, profileOpen: false, planner: null, plannerAt: 0, actionsDisabled: false,
+                pendingReplicas: null, profileOpen: false, reconcileConfirm: null, planner: null, plannerAt: 0, actionsDisabled: false,
                 flags: { taints: false, volumes: false, sts: false, dense: false, ds: false } };
   var pick = document.getElementById("poolPick");
 
@@ -1538,6 +1549,62 @@
     // The bottoms are not forced together: the disks pane continues the column.
   }
 
+  // renderReconcileGate keeps the destructive reconcile behind its object
+  // gate: with spec.profileReconcile.allow false the page explains the kubectl
+  // change and offers no button; with it true the operator acknowledges what
+  // will be replaced, and the button then asks to confirm the exact workers.
+  function renderReconcileGate(p) {
+    var gate = document.getElementById("reconcileGate");
+    var lock = document.getElementById("reconcileLock");
+    var ack = document.getElementById("reconcileAck");
+    var box = document.getElementById("reconcileAckBox");
+    var btn = document.getElementById("reconcileProfile");
+    var conf = document.getElementById("reconcileConfirm");
+    if (!p || !p.profileDrift) {
+      gate.style.display = "none";
+      lock.style.display = "none";
+      ack.style.display = "none";
+      btn.style.display = "none";
+      conf.innerHTML = "";
+      box.checked = false;
+      state.reconcileConfirm = null;
+      return;
+    }
+    gate.style.display = "";
+    if (!p.allowProfileReconcile) {
+      // Closed by the object itself: nothing on this page opens it.
+      lock.style.display = "";
+      lock.innerHTML = "&#128274; profile reconcile is disabled for this pool. Allow it with kubectl:<br><code>" +
+        esc("kubectl patch k8sworkerpool " + p.name + " --type=merge -p '{\"spec\":{\"profileReconcile\":{\"allow\":true}}}'") + "</code>";
+      ack.style.display = "none";
+      btn.style.display = "none";
+      conf.innerHTML = "";
+      state.reconcileConfirm = null;
+      return;
+    }
+    lock.style.display = "none";
+    ack.style.display = "";
+    btn.style.display = "";
+    box.disabled = !isAdmin();
+    btn.disabled = !isAdmin() || !box.checked || state.actionsDisabled || !!state.reconcileConfirm;
+    if (!state.reconcileConfirm) { conf.innerHTML = ""; return; }
+    var names = state.reconcileConfirm;
+    conf.innerHTML = '<span class="confirm">replace ' + names.length + " worker" + (names.length === 1 ? "" : "s") +
+      "? " + esc(names.join(", ")) + "</span> " +
+      '<button class="ghost no" id="reconcileYes" title="replace them now, one at a time">replace</button> ' +
+      '<button class="ghost" id="reconcileCancel">cancel</button>';
+    document.getElementById("reconcileYes").onclick = function () {
+      post("reconcile-profile", {}).then(function () {
+        state.reconcileConfirm = null;
+        box.checked = false;
+      });
+    };
+    document.getElementById("reconcileCancel").onclick = function () {
+      state.reconcileConfirm = null;
+      renderReconcileGate(state.current);
+    };
+  }
+
   // renderProfile is the OS profile line under the disks pane: the name only
   // when collapsed; the crucial parameters and the host compliance when the ?
   // is open.
@@ -1606,7 +1673,7 @@
     var warn = document.getElementById("warning");
     document.getElementById("warningText").textContent = p.warning || "";
     warn.style.display = p.warning ? "" : "none";
-    document.getElementById("reconcileProfile").style.display = p.profileDrift ? "" : "none";
+    renderReconcileGate(p);
 
     if (state.draft === null) {
       document.getElementById("replicasInput").value = p.replicas;
@@ -1945,9 +2012,19 @@
     state.draft = isNaN(v) || v < 0 ? null : v;
     renderDraftHint();
   });
+  document.getElementById("reconcileAckBox").addEventListener("change", function () {
+    // Checking the box only arms the button; the confirmation names the
+    // workers and is the step that sends the request.
+    state.reconcileConfirm = null;
+    renderReconcileGate(state.current);
+  });
   document.getElementById("reconcileProfile").addEventListener("click", function () {
-    if (!state.current) { return; }
-    post("reconcile-profile", {});
+    var p = state.current;
+    if (!p || !document.getElementById("reconcileAckBox").checked) { return; }
+    state.reconcileConfirm = (p.nodes || []).filter(function (n) { return n.profileMismatch; })
+      .map(function (n) { return n.name; });
+    if (!state.reconcileConfirm.length) { state.reconcileConfirm = [p.name]; }
+    renderReconcileGate(p);
   });
   document.getElementById("setReplicas").addEventListener("click", function () {
     if (!state.current) { return; }

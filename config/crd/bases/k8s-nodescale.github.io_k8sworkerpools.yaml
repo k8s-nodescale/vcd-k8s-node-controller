@@ -533,6 +533,20 @@ spec:
                 description: NamePrefix is the DNS-safe prefix used to build worker
                   names (e.g. myorg-cluster-prod).
                 type: string
+              profileReconcile:
+                description: |-
+                  ProfileReconcile gates the operator-initiated replacement of workers
+                  built from another profile. The zero value refuses it: replacing every
+                  diverged worker is destructive, so it is allowed only by an explicit
+                  change to this object (kubectl), never from the page.
+                properties:
+                  allow:
+                    description: |-
+                      Allow permits the page to start the reconcile. It is false by default and
+                      can only be changed on the object itself (kubectl), the same way
+                      scaleDown.allowLastWorker is: the action replaces every diverged worker.
+                    type: boolean
+                type: object
               profileRef:
                 description: |-
                   ProfileRef names a cluster-scoped K8sWorkerProfile that carries the

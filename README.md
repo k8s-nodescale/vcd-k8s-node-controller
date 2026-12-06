@@ -349,13 +349,32 @@ from the pool's current profile:
 - the pool reports `ProfileDrift=True` and `Ready=False/ProfileDrift`;
 - scaling, healing and rollouts are **blocked** - creating or removing a worker
   would mix two OS declarations;
-- the page shows the drift banner and a **reconcile profile** button.
+- the page shows the drift banner, and offers the reconcile only when the pool
+  itself allows it (below).
 
 Reconcile is explicit and one worker at a time: the controller cordons and
 drains a worker, deletes its VM and Node, recreates it in the same slot with the
 same name and address from the current profile, waits for it to settle, then
 moves to the next. Nothing is replaced automatically. A ref change therefore
 never redeploys a worker by itself.
+
+**Starting the reconcile is gated.** Replacing every diverged worker is
+destructive, so it is off by default and cannot be enabled from the page - the
+same rule as `scaleDown.allowLastWorker`. The pool must say so:
+
+```yaml
+spec:
+  profileReconcile:
+    allow: true
+```
+
+With `allow` false (the default) the page explains the one-line change and
+offers no button; an annotation set by hand is refused and removed, with a
+`ProfileReconcileRefused` event, rather than firing later. With it true the
+button stays disabled until the operator ticks "I understand this replaces
+every diverged worker", and pressing it then asks to confirm the exact workers
+("replace 3 workers? wrk-01, wrk-02, wrk-03"). The sidecar enforces the same
+gate, so the checkbox is a second pair of eyes, not the permission.
 
 ## Ingress pool membership
 
