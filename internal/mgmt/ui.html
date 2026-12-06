@@ -1672,7 +1672,7 @@
 
     var warn = document.getElementById("warning");
     document.getElementById("warningText").textContent = p.warning || "";
-    warn.style.display = p.warning ? "" : "none";
+    warn.style.display = p.warning ? "block" : "none";
     renderReconcileGate(p);
 
     if (state.draft === null) {
