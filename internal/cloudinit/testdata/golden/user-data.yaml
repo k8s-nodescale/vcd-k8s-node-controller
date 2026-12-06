@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.7.1 hash=e5a24d6a5353
+# render=0.7.1 hash=594359789006
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -635,7 +635,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.7.1 hash=e5a24d6a5353"
+      log "starting prerequisites render=0.7.1 hash=594359789006"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -826,6 +826,12 @@ write_files:
         sandbox_key=sandbox
       fi
       {
+        # An imported drop-in replaces the runtimes.runc table instead of
+        # merging into it, so the runtime type must be repeated here. Without it
+        # containerd has a runtime with no type and every pod sandbox fails with
+        # "container.Runtime.Name must be set".
+        echo "[plugins.\"${runtime_plugin}\".containerd.runtimes.runc]"
+        echo '  runtime_type = "io.containerd.runc.v2"'
         echo "[plugins.\"${runtime_plugin}\".containerd.runtimes.runc.options]"
         echo '  SystemdCgroup = true'
         echo "${sandbox_section}"
@@ -888,7 +894,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.7.1 hash=e5a24d6a5353"
+      log "starting join render=0.7.1 hash=594359789006"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

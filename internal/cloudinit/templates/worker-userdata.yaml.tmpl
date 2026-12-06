@@ -450,6 +450,12 @@ write_files:
         sandbox_key=sandbox
       fi
       {
+        # An imported drop-in replaces the runtimes.runc table instead of
+        # merging into it, so the runtime type must be repeated here. Without it
+        # containerd has a runtime with no type and every pod sandbox fails with
+        # "container.Runtime.Name must be set".
+        echo "[plugins.\"${runtime_plugin}\".containerd.runtimes.runc]"
+        echo '  runtime_type = "io.containerd.runc.v2"'
         echo "[plugins.\"${runtime_plugin}\".containerd.runtimes.runc.options]"
         echo '  SystemdCgroup = true'
 {{- if .ContainerdSandboxImage }}
