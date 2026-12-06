@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nodescale-ui - sign in</title>
+<title>__CLUSTER_TITLE__nodescale-ui - sign in</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -26,6 +26,9 @@
     width: 320px; max-width: calc(100vw - 32px); background: var(--card);
     border: 1px solid var(--line); border-radius: 10px; padding: 24px;
   }
+  p.cluster { margin: 0 0 2px; color: var(--muted); font-size: 12px;
+              letter-spacing: .06em; text-transform: uppercase; }
+  p.cluster:empty { display: none; }
   h1 { margin: 0 0 4px; font-size: 18px; letter-spacing: .2px; }
   p.sub { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
   p.err { margin: 0 0 12px; color: var(--high); font-size: 13px; }
@@ -45,6 +48,7 @@
 </head>
 <body>
 <form method="post" action="__PREFIX__/api/login">
+  <p class="cluster">__CLUSTER__</p>
   <h1>nodescale-ui</h1>
   <p class="sub">Sign in to manage the worker pools.</p>
   <p class="err" role="alert">__ERROR__</p>

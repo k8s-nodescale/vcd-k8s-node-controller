@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1 "github.com/k8s-nodescale/vcd-k8s-node-controller/api/v1alpha1"
@@ -367,6 +368,12 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 		}
 	}
 	view.Profile = p.Spec.ProfileRef
+	if p.Spec.ProfileRef != "" {
+		var prof infrav1.K8sWorkerProfile
+		if err := c.Client.Get(ctx, types.NamespacedName{Name: p.Spec.ProfileRef}, &prof); err == nil {
+			view.ProfileSummary = prof.Annotations["k8s-nodescale.github.io/profile-summary"]
+		}
+	}
 	for _, cond := range p.Status.Conditions {
 		if cond.Type == profileDriftCondition && cond.Status == "True" {
 			view.ProfileDrift = true

@@ -178,6 +178,13 @@ func (s *Server) renderLogin(w http.ResponseWriter, status int, next, message st
 		return
 	}
 	out := strings.ReplaceAll(string(page), "__PREFIX__", s.prefix())
+	cluster := s.clusterName(context.Background())
+	out = strings.ReplaceAll(out, "__CLUSTER__", html.EscapeString(cluster))
+	title := ""
+	if cluster != "" {
+		title = html.EscapeString(cluster) + " - "
+	}
+	out = strings.ReplaceAll(out, "__CLUSTER_TITLE__", title)
 	out = strings.Replace(out, "__NEXT__", html.EscapeString(next), 1)
 	out = strings.Replace(out, "__ERROR__", html.EscapeString(message), 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

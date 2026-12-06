@@ -379,6 +379,7 @@
       <select id="poolPick"></select>
       <span class="small muted">the flavour and replicas actions below apply to this pool</span>
     </div>
+    <div class="small muted" id="profileLine" style="display:none;margin:-4px 0 10px"></div>
     <div class="split">
       <div class="col">
       <div class="pane" id="flavorPane">
@@ -1538,6 +1539,13 @@
     }
     stamp.textContent = (state.stale ? "stale · " : "") + (state.stamp ? new Date(state.stamp).toLocaleTimeString() : "");
 
+    var pl = document.getElementById("profileLine");
+    if (p.profile) {
+      pl.style.display = "";
+      pl.textContent = "profile " + p.profile + (p.profileSummary ? " \u2014 " + p.profileSummary : "");
+    } else {
+      pl.style.display = "none";
+    }
     document.getElementById("kReplicas").textContent = p.replicas;
     // observedReplicas counts slots; a queued slot has no VM, so the pane says
     // "observed" for the ones that exist and names the queue beside it.

@@ -196,6 +196,9 @@ type Pool struct {
 	// Profile is spec.profileRef: the OS/runtime declaration the pool follows.
 	// Empty means the pool still carries its own inline bootstrap.
 	Profile string `json:"profile,omitempty"`
+	// ProfileSummary is the profile's human summary annotation (versions,
+	// runtime, mirrors), so the page shows what the referenced bundle means.
+	ProfileSummary string `json:"profileSummary,omitempty"`
 	// ProfileDrift is true while the pool holds workers built from another
 	// profile. Scaling, healing and rollouts are blocked until an operator
 	// starts the reconcile, so the page offers that action.
