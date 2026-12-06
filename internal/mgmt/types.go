@@ -66,6 +66,11 @@ type Allocatable struct {
 // Node is one row of the table.
 type Node struct {
 	Name       string `json:"name"`
+	// Profile is the K8sWorkerProfile this worker was built from;
+	// ProfileMismatch is true when it differs from the pool's current ref.
+	Profile string `json:"profile,omitempty"`
+	// +optional
+	ProfileMismatch bool `json:"profileMismatch,omitempty"`
 	NodeName   string `json:"nodeName,omitempty"`
 	Phase      string `json:"phase"`
 	IP         string `json:"ip,omitempty"`
@@ -196,9 +201,11 @@ type Pool struct {
 	// Profile is spec.profileRef: the OS/runtime declaration the pool follows.
 	// Empty means the pool still carries its own inline bootstrap.
 	Profile string `json:"profile,omitempty"`
-	// ProfileSummary is the profile's human summary annotation (versions,
-	// runtime, mirrors), so the page shows what the referenced bundle means.
-	ProfileSummary string `json:"profileSummary,omitempty"`
+	// The profile's crucial parameters, so the page can show what the
+	// referenced bundle means without repeating every field.
+	ProfileK8s        string `json:"profileK8s,omitempty"`
+	ProfileContainerd string `json:"profileContainerd,omitempty"`
+	ProfilePause      string `json:"profilePause,omitempty"`
 	// ProfileDrift is true while the pool holds workers built from another
 	// profile. Scaling, healing and rollouts are blocked until an operator
 	// starts the reconcile, so the page offers that action.
@@ -298,6 +305,11 @@ type Fit struct {
 // written to it, and its own share, so the page only paints.
 type Datastore struct {
 	Name       string `json:"name"`
+	// Profile is the K8sWorkerProfile this worker was built from;
+	// ProfileMismatch is true when it differs from the pool's current ref.
+	Profile string `json:"profile,omitempty"`
+	// +optional
+	ProfileMismatch bool `json:"profileMismatch,omitempty"`
 	Default    bool   `json:"default,omitempty"`
 	CapacityMB int64  `json:"capacityMB,omitempty"`
 	UsedMB     int64  `json:"usedMB,omitempty"`

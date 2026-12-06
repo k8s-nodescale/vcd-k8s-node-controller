@@ -227,6 +227,11 @@
              color: var(--muted); line-height: 1.6; font-variant-numeric: tabular-nums; }
   .fitcalc div + div { margin-top: 1px; }
   .fitbox td:last-child { text-align: right; color: var(--fg); white-space: nowrap; }
+  /* the OS Profile column: green "ok" or the warning icon with the node's
+     profile in the tooltip */
+  .pstatus { font-size: 11.5px; white-space: nowrap; }
+  .pstatus.ok { color: var(--ok); }
+  .pstatus.div { color: var(--warn); cursor: help; }
   /* the datastore list behind the storage bar: the button sits in the label,
      the list three rows tall under the row and scrolls past that */
   .caplbl .more { margin-left: 2px; padding: 0 3px; border: 0; background: none;
@@ -379,7 +384,6 @@
       <select id="poolPick"></select>
       <span class="small muted">the flavour and replicas actions below apply to this pool</span>
     </div>
-    <div class="small muted" id="profileLine" style="display:none;margin:-4px 0 10px"></div>
     <div class="split">
       <div class="col">
       <div class="pane" id="flavorPane">
@@ -419,6 +423,12 @@
         </div>
         <div class="small muted" id="diskHint" style="margin-top:6px"></div>
       </div>
+      <div class="fitline" id="profileLine" style="display:none">
+        <span>OS PROFILE <b id="profileName">&ndash;</b>
+          <button class="info sm qbtn" type="button" id="profileq" title="what this profile contains">?</button>
+        </span>
+      </div>
+      <div class="fitbox" id="profileBox" style="display:none"></div>
       </div>
       <div class="pane" id="replicasPane">
         <div class="pane-title">replicas &middot; scale-in / out</div>
@@ -485,7 +495,7 @@
   var state = { pools: [], current: null, stamp: "", stale: false, me: null, draft: null,
                 flavorDraft: null, flavorEdit: false, pendingDelete: null, diskDraft: null,
                 pendingDisks: null, fitOpen: false, perCore: null, perCoreAt: 0,
-                pendingReplicas: null, planner: null, plannerAt: 0, actionsDisabled: false,
+                pendingReplicas: null, profileOpen: false, planner: null, plannerAt: 0, actionsDisabled: false,
                 flags: { taints: false, volumes: false, sts: false, dense: false, ds: false } };
   var pick = document.getElementById("poolPick");
 
@@ -1528,6 +1538,39 @@
     // The bottoms are not forced together: the disks pane continues the column.
   }
 
+  // renderProfile is the OS profile line under the disks pane: the name only
+  // when collapsed; the crucial parameters and the host compliance when the ?
+  // is open.
+  function renderProfile(p) {
+    var line = document.getElementById("profileLine");
+    var box = document.getElementById("profileBox");
+    var q = document.getElementById("profileq");
+    line.style.display = "";
+    var name = (p && p.profile) || "";
+    document.getElementById("profileName").textContent = name || "inline bootstrap";
+    q.style.display = name ? "" : "none";
+    if (!name) { box.style.display = "none"; return; }
+    q.onclick = function () {
+      state.profileOpen = !state.profileOpen;
+      renderProfile(state.current);
+    };
+    if (!state.profileOpen) { box.style.display = "none"; return; }
+    var nodes = p.nodes || [];
+    var bad = nodes.filter(function (n) { return n.profileMismatch; });
+    var html = "<table>";
+    if (p.profileK8s) { html += "<tr><td>kubernetes</td><td>" + esc(p.profileK8s) + "</td></tr>"; }
+    if (p.profileContainerd) { html += "<tr><td>containerd</td><td>" + esc(p.profileContainerd) + "</td></tr>"; }
+    if (p.profilePause) { html += "<tr><td>pause</td><td>" + esc(p.profilePause) + "</td></tr>"; }
+    html += "<tr><td>hosts compliant</td><td>" + (nodes.length - bad.length) + "/" + nodes.length + "</td></tr>";
+    if (bad.length) {
+      html += "<tr><td>built from another profile</td><td>" +
+        bad.map(function (n) { return esc(n.name); }).join(", ") + "</td></tr>";
+    }
+    html += "</table>";
+    box.innerHTML = html;
+    box.style.display = "";
+  }
+
   function render() {
     var p = state.current;
     var stamp = document.getElementById("stamp");
@@ -1539,13 +1582,7 @@
     }
     stamp.textContent = (state.stale ? "stale · " : "") + (state.stamp ? new Date(state.stamp).toLocaleTimeString() : "");
 
-    var pl = document.getElementById("profileLine");
-    if (p.profile) {
-      pl.style.display = "";
-      pl.textContent = "profile " + p.profile + (p.profileSummary ? " \u2014 " + p.profileSummary : "");
-    } else {
-      pl.style.display = "none";
-    }
+    renderProfile(p);
     document.getElementById("kReplicas").textContent = p.replicas;
     // observedReplicas counts slots; a queued slot has no VM, so the pane says
     // "observed" for the ones that exist and names the queue beside it.
@@ -1710,7 +1747,9 @@
       '<td class="grp g-a">' + cpuCell(n.requests) + '</td><td class="g-a">' + cpuCell(n.limits) + '</td><td class="g-a">' + cpuCell(n.real) + "</td>" +
       '<td class="grp g-b">' + memCell(n.requests) + '</td><td class="g-b">' + memCell(n.limits) + '</td><td class="g-b">' + memCell(n.real) + "</td>" +
       '<td class="grp g-a">' + diskCell(diskAt(n, "/")) + '</td><td class="g-a">' + diskCell(diskAt(n, "/var")) + '</td><td class="g-a">' + diskCell(diskAt(n, "/var/lib")) + "</td>" +
-      '<td class="grow g-b"></td>' +
+      '<td class="grp g-b">' + (n.profileMismatch
+        ? '<span class="pstatus div" title="' + esc("this worker runs " + (n.profile || "an unknown profile") + "; the pool now uses " + p.profile) + '">\u26a0 diverged</span>'
+        : '<span class="pstatus ok">ok</span>') + "</td>" +
       '<td class="g-a">' + act + "</td></tr>";
     return state.flags.volumes ? row + volumeRow(n) : row;
   }
@@ -1775,7 +1814,7 @@
         '<th colspan="3" class="grp g-a" style="text-align:center">CPU</th>' +
         '<th colspan="3" class="grp g-b" style="text-align:center">memory</th>' +
         '<th colspan="3" class="grp g-a" style="text-align:center">disks</th>' +
-        '<th rowspan="2" class="grow g-b"></th><th rowspan="2" class="g-a"></th>' +
+        '<th rowspan="2" class="grp g-b">os profile</th><th rowspan="2" class="g-a"></th>' +
       "</tr><tr>" +
         '<th class="grp g-a">req</th><th class="g-a">lim</th><th class="g-a">real</th>' +
         '<th class="grp g-b">req</th><th class="g-b">lim</th><th class="g-b">real</th>' +

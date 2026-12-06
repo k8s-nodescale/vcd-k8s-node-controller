@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -150,15 +151,29 @@ func (r *WorkerPoolReconciler) reconcileProfileStep(
 	logger := log.FromContext(ctx)
 
 	// One at a time: do not start the next replacement while another worker is
-	// still provisioning or being removed.
+	// still provisioning or being removed. The status of a worker recreated in
+	// this pass is still Provisioning (the drift block returns before the usual
+	// readiness pass), so the live Node list decides whether it has settled.
+	live, lerr := r.Kube.ListNodes(ctx)
+	liveReady := make(map[string]bool, len(live))
+	if lerr == nil {
+		for _, ln := range live {
+			liveReady[strings.ToLower(ln.Name)] = ln.Ready
+		}
+	}
 	for i := range pool.Status.Nodes {
 		if containsInt(drifted, i) {
 			continue
 		}
 		n := &pool.Status.Nodes[i]
-		settled := n.K8sReady && n.Phase != infrav1.NodePhaseProvisioning &&
-			n.Phase != infrav1.NodePhaseJoining && n.Phase != infrav1.NodePhaseDraining &&
-			n.Phase != infrav1.NodePhaseDeleting && n.Phase != infrav1.NodePhaseResizing
+		name := n.NodeName
+		if name == "" {
+			name = n.Name
+		}
+		settled := liveReady[strings.ToLower(name)] ||
+			(n.K8sReady && n.Phase != infrav1.NodePhaseProvisioning &&
+				n.Phase != infrav1.NodePhaseJoining && n.Phase != infrav1.NodePhaseDraining &&
+				n.Phase != infrav1.NodePhaseDeleting && n.Phase != infrav1.NodePhaseResizing)
 		if !settled {
 			msg := fmt.Sprintf("profile reconcile: waiting for %s (%s) to settle before replacing the next worker", n.Name, n.Phase)
 			r.setCondition(pool, metav1.ConditionFalse, "ProfileReconcile", msg)

@@ -371,7 +371,11 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 	if p.Spec.ProfileRef != "" {
 		var prof infrav1.K8sWorkerProfile
 		if err := c.Client.Get(ctx, types.NamespacedName{Name: p.Spec.ProfileRef}, &prof); err == nil {
-			view.ProfileSummary = prof.Annotations["k8s-nodescale.github.io/profile-summary"]
+			view.ProfileK8s = prof.Spec.K8sVersion
+			if prof.Spec.Containerd != nil {
+				view.ProfileContainerd = prof.Spec.Containerd.Version
+				view.ProfilePause = prof.Spec.Containerd.SandboxImage
+			}
 		}
 	}
 	for _, cond := range p.Status.Conditions {
@@ -456,8 +460,10 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 			NodeName:   n.NodeName,
 			Phase:      string(n.Phase),
 			IP:         n.IP,
-			ProviderID: n.ProviderID,
-			Deleting:   removing[n.Name],
+			ProviderID:      n.ProviderID,
+			Deleting:        removing[n.Name],
+			Profile:         n.Profile,
+			ProfileMismatch: p.Spec.ProfileRef != "" && n.Profile != p.Spec.ProfileRef,
 		}
 		kn := byNode[strings.ToLower(nodeKey(n))]
 		if kn != nil {
