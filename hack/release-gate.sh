@@ -20,6 +20,7 @@ VCD_MODULE=${VCD_MODULE:-$WORK/PROJECTS/terraform-projects/tf-vcloud/tf-vcloud-k
 VCD_ANSIBLE=${VCD_ANSIBLE:-$WORK/PROJECTS/terraform-projects/tf-vcloud/k8s-kubeadm-r2}
 LAB_DIR=${LAB_DIR:-$WORK/WORK_2026/tf_k8s_vsphere_r8_test}
 VCD_TFVARS=${VCD_TFVARS:-$WORK/PROJECTS/terraform-projects/tf-vcloud/tf-vcloud-test-dev_2026/terraform.tfvars}
+VCD_LAB_DIR=${VCD_LAB_DIR:-$(dirname "$VCD_TFVARS")}
 HARBOR=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller
 HARBOR_CHART=oci://sregistry.mts.ru/k8s-nodescale
 DOCKER=docker.io/werton13/vcd-k8s-node-controller
@@ -180,6 +181,45 @@ chart_content() { # <tgz> <label>: compare what a published chart contains to th
   done
   [[ "$allok" == "1" ]] && ok "$label CRDs match the tree"
 }
+
+section "deploy wiring: playbooks include the roles the deploy needs"
+VSPHERE_ANS_BRANCH=$(sed -n 's/.*repo_branch *= *"\(.*\)".*/\1/p' "$LAB_DIR/nscl_dev.tfvars" | head -1)
+VCD_ANS_BRANCH=$(sed -n 's/.*repo_branch *= *"\(.*\)".*/\1/p' "$VCD_TFVARS" | head -1)
+check_ansible() { # <label> <repo> <branch>
+  local label=$1 repo=$2 branch=$3 head rem
+  head=$(git -C "$repo" rev-parse HEAD)
+  rem=$(git -C "$repo" rev-parse "origin/$branch" 2>/dev/null || true)
+  [[ -n "$rem" && "$head" == "$rem" ]] && ok "$label ansible $branch is HEAD" || bad "$label ansible $branch ($rem) is not HEAD ($head)"
+  for role in k8s_addons_node_controller k8s_addons_node_controller_pool wait_nodes; do
+    git -C "$repo" cat-file -e "origin/$branch:roles/$role/tasks/main.yml" 2>/dev/null       && ok "$label $branch has role $role" || bad "$label $branch lacks role $role"
+  done
+  git -C "$repo" show "origin/$branch:stage_plays/07_create_k8s_cluster.yaml" 2>/dev/null | grep -q k8s_addons_node_controller_pool     && ok "$label playbook includes the pool role" || bad "$label playbook does NOT include the pool role"
+  git -C "$repo" show "origin/$branch:roles/wait_nodes/tasks/main.yml" 2>/dev/null | grep -q wait_for_connection     && ok "$label wait_nodes waits for a real login" || bad "$label wait_nodes still waits for a port"
+}
+check_ansible vSphere "$ANSIBLE" "$VSPHERE_ANS_BRANCH"
+check_ansible vCD "$VCD_ANSIBLE" "$VCD_ANS_BRANCH"
+git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller/tasks/main.yml" 2>/dev/null | grep -q "Wait until the ingress-nginx"   && ok "vCD chart install waits for ingress-nginx" || bad "vCD chart install does not wait for ingress-nginx"
+git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" 2>/dev/null | grep -q sandboxImage   && ok "vCD pool carries the OS baseline" || bad "vCD pool lacks the OS baseline"
+git -C "$ANSIBLE" show "origin/$VSPHERE_ANS_BRANCH:roles/k8s_addons_node_controller/tasks/main.yml" 2>/dev/null | grep -q "Wait until the ingress-nginx"   && ok "vSphere chart install waits for ingress-nginx" || bad "vSphere chart install does not wait for ingress-nginx"
+
+VCD_REF=$(grep -o 'ref=[A-Za-z0-9._-]*' "$VCD_LAB_DIR/main.tf" | head -1 | cut -d= -f2)
+VCD_HEAD=$(git -C "$VCD_MODULE" rev-parse --short=7 HEAD)
+if [[ "$VCD_REF" == "$VCD_HEAD" || "$VCD_HEAD" == "$VCD_REF"* ]]; then
+  ok "vCD lab module ref=$VCD_REF is the module HEAD"
+else
+  bad "vCD lab module ref=$VCD_REF is not the module HEAD $VCD_HEAD"
+fi
+VCD_MOD="$VCD_LAB_DIR/.terraform/modules/vcloud-k8s-cluster"
+if [[ -d "$VCD_MOD" ]]; then
+  VARCH="$TMP/vcd-module"; mkdir -p "$VARCH"
+  if git -C "$VCD_MODULE" archive origin/dev | tar -x -C "$VARCH" 2>/dev/null; then
+    diff -r --exclude=.git "$VARCH" "$VCD_MOD" >/dev/null 2>&1       && ok "vCD module cache matches origin/dev" || bad "vCD module cache differs from origin/dev (run terraform init -upgrade)"
+  else
+    bad "cannot archive origin/dev of the vCD module"
+  fi
+else
+  bad "no vCD module cache at $VCD_MOD"
+fi
 
 section "published artifacts"
 docker manifest inspect "$HARBOR:$VERSION" >/dev/null 2>&1 && ok "Harbor image $VERSION exists" || bad "Harbor image $VERSION missing"
