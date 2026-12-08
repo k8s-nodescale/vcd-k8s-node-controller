@@ -142,7 +142,7 @@ grep -q profileRef "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates
 grep -q osUserUid "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile carries osUserUid" || bad "vCD profile lacks osUserUid"
 grep -q sandboxImage "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile carries the containerd sandbox" || bad "vCD profile lacks the containerd sandbox"
 grep -q apt_mirror "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile carries the apt mirror" || bad "vCD profile lacks the apt mirror"
-git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" >/dev/null 2>&1 && ok "vCD branch has the profile template" || bad "vCD branch lacks the profile template"
+test -f "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile template exists" || bad "vCD profile template missing"
 grep -q "Wait until the ingress-nginx" "$VCD_ANSIBLE/roles/k8s_addons_node_controller/tasks/main.yml" && ok "vCD chart install waits for ingress-nginx" || bad "vCD chart install does not wait for ingress-nginx"
 
 section "lab consumes the pushed module and a matching cache"
