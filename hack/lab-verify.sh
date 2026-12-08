@@ -114,11 +114,22 @@ if [[ "$LAB_PLATFORM" == "vsphere" ]]; then
   GECOS_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUserGecos","")')
   USER_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUser","")')
 else
-  section "inline bootstrap account"
-  UID_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUserUid",0)')
-  GID_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUserGid",0)')
-  GECOS_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUserGecos","")')
-  USER_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUser","")')
+  VCD_PROFILE_REF=$(jget "$TMP/pool.json" 'x["spec"].get("profileRef","")')
+  if [[ -n "$VCD_PROFILE_REF" ]]; then
+    section "profile"
+    k get k8sworkerprofile "$VCD_PROFILE_REF" -o json > "$TMP/profile.json"
+    UID_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUserUid",0)')
+    GID_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUserGid",0)')
+    GECOS_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUserGecos","")')
+    USER_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUser","")')
+    ok "pool references profile $VCD_PROFILE_REF"
+  else
+    section "inline bootstrap account"
+    UID_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUserUid",0)')
+    GID_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUserGid",0)')
+    GECOS_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUserGecos","")')
+    USER_SPEC=$(jget "$TMP/pool.json" 'x["spec"]["bootstrap"].get("osUser","")')
+  fi
 fi
 [[ "$UID_SPEC" -gt 0 && "$GID_SPEC" -gt 0 && -n "$GECOS_SPEC" ]] \
   && ok "account: $USER_SPEC uid=$UID_SPEC gid=$GID_SPEC gecos=$GECOS_SPEC" \
