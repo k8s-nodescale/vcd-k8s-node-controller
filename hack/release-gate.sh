@@ -138,6 +138,9 @@ grep -q 'vm_user_uid' "$ANSIBLE/roles/k8s_addons_node_controller_pool/defaults/m
 grep -q osUserUid "$ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "pool role profile carries osUserUid" || bad "pool role profile lacks osUserUid"
 grep -q coresPerSocket "$ANSIBLE/roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" && ok "pool role flavor carries coresPerSocket" || bad "pool role flavor lacks coresPerSocket"
 grep -q osUserUid "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" && ok "vCD pool bootstrap carries osUserUid" || bad "vCD pool bootstrap lacks osUserUid"
+grep -q sandboxImage "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" && ok "vCD pool bootstrap carries the containerd sandbox" || bad "vCD pool bootstrap lacks the containerd sandbox"
+grep -q apt_mirror "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" && ok "vCD pool bootstrap carries the apt mirror" || bad "vCD pool bootstrap lacks the apt mirror"
+grep -q "Wait until the ingress-nginx" "$VCD_ANSIBLE/roles/k8s_addons_node_controller/tasks/main.yml" && ok "vCD chart install waits for ingress-nginx" || bad "vCD chart install does not wait for ingress-nginx"
 
 section "lab consumes the pushed module and a matching cache"
 REF=$(grep -o 'ref=[0-9a-f]\{7,\}' "$LAB_DIR/main.tf" | head -1 | cut -d= -f2)
