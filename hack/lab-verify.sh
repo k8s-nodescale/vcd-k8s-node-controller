@@ -79,14 +79,14 @@ USER_SPEC=$(jget "$TMP/profile.json" 'x["spec"].get("osUser","")')
   || bad "profile account is incomplete: uid=$UID_SPEC gid=$GID_SPEC gecos=$GECOS_SPEC"
 
 section "workers: account and VM shape"
-jget "$TMP/pool.json" '"\\n".join(n["name"]+" "+n.get("ip","") for n in x["status"]["nodes"])' > "$TMP/workers.txt"
+python3 -c "import json;x=json.load(open('$TMP/pool.json'));[print(n['name'], n.get('ip','')) for n in x['status']['nodes']]" > "$TMP/workers.txt"
 while read -r name ip; do
   [[ -n "${ip:-}" ]] || { bad "$name has no IP"; continue; }
-  line=$(SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 "$LAB_USER@$ip" "getent passwd $USER_SPEC" 2>/dev/null)
+  line=$(SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 "$LAB_USER@$ip" "getent passwd $USER_SPEC" 2>/dev/null)
   got=$(printf '%s' "$line" | awk -F: '{print $3":"$4":"$5}')
   want="$UID_SPEC:$GID_SPEC:$GECOS_SPEC"
   [[ "$got" == "$want" ]] && ok "$name account $got" || bad "$name account '$got', want '$want'"
-  if SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 "$LAB_USER@$ip" "getent passwd local" >/dev/null 2>&1; then
+  if SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 "$LAB_USER@$ip" "getent passwd local" >/dev/null 2>&1; then
     bad "$name still has the local account"
   else
     ok "$name has no local account"
