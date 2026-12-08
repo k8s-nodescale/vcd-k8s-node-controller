@@ -201,7 +201,8 @@ check_ansible() { # <label> <repo> <branch>
 check_ansible vSphere "$ANSIBLE" "$VSPHERE_ANS_BRANCH"
 check_ansible vCD "$VCD_ANSIBLE" "$VCD_ANS_BRANCH"
 git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller/tasks/main.yml" 2>/dev/null | grep -q "Wait until the ingress-nginx"   && ok "vCD chart install waits for ingress-nginx" || bad "vCD chart install does not wait for ingress-nginx"
-git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" 2>/dev/null | grep -q sandboxImage   && ok "vCD pool carries the OS baseline" || bad "vCD pool lacks the OS baseline"
+git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" 2>/dev/null | grep -q profileRef   && ok "vCD pool references a profile (branch)" || bad "vCD pool has no profileRef (branch)"
+git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" 2>/dev/null | grep -q sandboxImage   && ok "vCD profile carries the OS baseline (branch)" || bad "vCD profile lacks the OS baseline (branch)"
 git -C "$ANSIBLE" show "origin/$VSPHERE_ANS_BRANCH:roles/k8s_addons_node_controller/tasks/main.yml" 2>/dev/null | grep -q "Wait until the ingress-nginx"   && ok "vSphere chart install waits for ingress-nginx" || bad "vSphere chart install does not wait for ingress-nginx"
 
 VCD_REF=$(grep -o 'ref=[A-Za-z0-9._-]*' "$VCD_LAB_DIR/main.tf" | head -1 | cut -d= -f2)
