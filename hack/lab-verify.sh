@@ -48,10 +48,10 @@ trap 'rm -rf "$TMP"' EXIT
 
 remote() {
   if [[ "$LAB_PLATFORM" == "vcd" ]]; then
-    SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -p "$LAB_DVM_PORT" -o StrictHostKeyChecking=no \
+    SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -n -p "$LAB_DVM_PORT" -o StrictHostKeyChecking=no \
       -o ConnectTimeout=10 "$LAB_USER@$LAB_DVM_HOST" "$@"
   else
-    SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
+    SSHPASS="$LAB_SSH_PASS" sshpass -e ssh -n -o StrictHostKeyChecking=no -o ConnectTimeout=10 \
       "$LAB_USER@$LAB_MASTER" "$@"
   fi
 }
