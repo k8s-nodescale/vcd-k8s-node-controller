@@ -139,6 +139,7 @@ grep -q 'vm_user_uid' "$ANSIBLE/roles/k8s_addons_node_controller_pool/defaults/m
 grep -q osUserUid "$ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "pool role profile carries osUserUid" || bad "pool role profile lacks osUserUid"
 grep -q coresPerSocket "$ANSIBLE/roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" && ok "pool role flavor carries coresPerSocket" || bad "pool role flavor lacks coresPerSocket"
 grep -q profileRef "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/pool.yaml.j2" && ok "vCD pool references an OS profile" || bad "vCD pool still uses an inline bootstrap"
+grep -q os_user_uid "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/defaults/main.yml" && ok "vCD pool defines the account defaults" || bad "vCD pool lacks the account defaults the profile reads"
 grep -q osUserUid "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile carries osUserUid" || bad "vCD profile lacks osUserUid"
 grep -q sandboxImage "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile carries the containerd sandbox" || bad "vCD profile lacks the containerd sandbox"
 grep -q apt_mirror "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile carries the apt mirror" || bad "vCD profile lacks the apt mirror"
