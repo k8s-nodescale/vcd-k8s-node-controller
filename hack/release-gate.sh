@@ -203,19 +203,28 @@ git -C "$VCD_ANSIBLE" show "origin/$VCD_ANS_BRANCH:roles/k8s_addons_node_control
 git -C "$ANSIBLE" show "origin/$VSPHERE_ANS_BRANCH:roles/k8s_addons_node_controller/tasks/main.yml" 2>/dev/null | grep -q "Wait until the ingress-nginx"   && ok "vSphere chart install waits for ingress-nginx" || bad "vSphere chart install does not wait for ingress-nginx"
 
 VCD_REF=$(grep -o 'ref=[A-Za-z0-9._-]*' "$VCD_LAB_DIR/main.tf" | head -1 | cut -d= -f2)
-VCD_HEAD=$(git -C "$VCD_MODULE" rev-parse --short=7 HEAD)
-if [[ "$VCD_REF" == "$VCD_HEAD" || "$VCD_HEAD" == "$VCD_REF"* ]]; then
-  ok "vCD lab module ref=$VCD_REF is the module HEAD"
+VCD_HEAD=$(git -C "$VCD_MODULE" rev-parse HEAD)
+if [[ "$VCD_REF" =~ ^[0-9a-f]{7,40}$ ]]; then
+  [[ "$VCD_HEAD" == "$VCD_REF"* ]] && ok "vCD lab module ref=$VCD_REF is the module HEAD" || bad "vCD lab module ref=$VCD_REF is not the module HEAD ${VCD_HEAD:0:7}"
 else
-  bad "vCD lab module ref=$VCD_REF is not the module HEAD $VCD_HEAD"
+  branch_head=$(git -C "$VCD_MODULE" rev-parse "origin/$VCD_REF" 2>/dev/null || true)
+  if [[ -n "$branch_head" && "$branch_head" == "$VCD_HEAD" ]]; then
+    ok "vCD lab module ref=$VCD_REF follows a pushed branch (== HEAD)"
+  else
+    bad "vCD lab module ref=$VCD_REF does not resolve to the pushed module HEAD"
+  fi
 fi
 VCD_MOD="$VCD_LAB_DIR/.terraform/modules/vcloud-k8s-cluster"
 if [[ -d "$VCD_MOD" ]]; then
   VARCH="$TMP/vcd-module"; mkdir -p "$VARCH"
-  if git -C "$VCD_MODULE" archive origin/dev | tar -x -C "$VARCH" 2>/dev/null; then
-    diff -r --exclude=.git "$VARCH" "$VCD_MOD" >/dev/null 2>&1       && ok "vCD module cache matches origin/dev" || bad "vCD module cache differs from origin/dev (run terraform init -upgrade)"
+  if git -C "$VCD_MODULE" archive "$VCD_REF" | tar -x -C "$VARCH" 2>/dev/null; then
+    if diff -r --exclude=.git "$VARCH" "$VCD_MOD" >/dev/null 2>&1; then
+      ok "vCD module cache matches $VCD_REF"
+    else
+      bad "vCD module cache differs from $VCD_REF (run terraform init -upgrade)"
+    fi
   else
-    bad "cannot archive origin/dev of the vCD module"
+    bad "cannot archive $VCD_REF of the vCD module"
   fi
 else
   bad "no vCD module cache at $VCD_MOD"
