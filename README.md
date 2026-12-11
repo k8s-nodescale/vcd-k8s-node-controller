@@ -2463,7 +2463,7 @@ Build locally (the Dockerfile uses `golang:1.27.1-alpine` and
 `gcr.io/distroless/static:nonroot`):
 
 ```
-docker build -t docker.io/werton13/vcd-k8s-node-controller:1.1.1 .
+docker build -t docker.io/werton13/vcd-k8s-node-controller:1.4.9 .
 ```
 
 Public module defaults are used inside the build. On a restricted network,
@@ -2473,14 +2473,14 @@ override them:
 docker build \
   --build-arg GOPROXY=https://nexus.example.com/repository/golang/ \
   --build-arg GOSUMDB=off \
-  -t docker.io/werton13/vcd-k8s-node-controller:1.1.1 .
+  -t docker.io/werton13/vcd-k8s-node-controller:1.4.9 .
 ```
 
 Push (or use `make image-push`):
 
 ```
 docker login docker.io
-docker push docker.io/werton13/vcd-k8s-node-controller:1.1.1
+docker push docker.io/werton13/vcd-k8s-node-controller:1.4.9
 docker push docker.io/werton13/vcd-k8s-node-controller:latest
 ```
 
