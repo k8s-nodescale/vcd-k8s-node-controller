@@ -15,6 +15,7 @@ import (
 func testParams() Params {
 	return Params{
 		NodeName:       "pool-wrk-01",
+		NodeNameLower:  "pool-wrk-01",
 		NodeIP:         "192.0.2.10",
 		CIDRPrefix:     "24",
 		GatewayIP:      "192.0.2.1",
@@ -367,7 +368,7 @@ func TestUserDataMatchesTheTerraformBaseline(t *testing.T) {
 		t.Fatal("/etc/hosts is not written by the template")
 	}
 	for _, want := range []string{
-		`-v n="` + testParams().NodeName + `"`,
+		`-v n="` + testParams().NodeNameLower + `"`,
 		`-v ip="` + testParams().NodeIP + `"`,
 		`' /etc/hosts > /etc/hosts.nodescale`,
 	} {

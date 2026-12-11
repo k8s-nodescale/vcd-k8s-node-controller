@@ -24,7 +24,7 @@ import (
 
 // RenderVersion is bumped whenever the rendered output changes in a way that
 // matters to a running guest. It is stamped into every generated file.
-const RenderVersion = "0.8.0"
+const RenderVersion = "0.8.1"
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
@@ -48,7 +48,12 @@ type DiskParam struct {
 
 // Params is the full input for rendering a worker bootstrap.
 type Params struct {
-	NodeName       string
+	NodeName string
+	// NodeNameLower is the same name in the spelling the kubelet registers (a
+	// Node name is lower case). The guest's own /etc/hosts lines use it, so the
+	// node resolves itself and its peers under one spelling; hostname/fqdn keep
+	// NodeName, the VM's own case, because that is the name the operator sees.
+	NodeNameLower  string
 	NodeIP         string
 	CIDRPrefix     string // e.g. "24"
 	GatewayIP      string

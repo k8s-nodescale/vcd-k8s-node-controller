@@ -270,3 +270,8 @@ Not compared: `/etc/containerd/config.toml` on the Terraform worker. The
 directory is `0700 root`, so the earlier read with the `kuberadm` user proved
 nothing; the file is only observable with `sudo`, and the DVM's public endpoint
 was unreachable at the time of writing.
+
+1.4.9 closes the two remaining diffs on this page: the guest's own `/etc/hosts`
+lines now carry the lower-case kubelet name (`NodeNameLower`, render 0.8.1),
+which is what the Terraform side writes, and the vCD Ansible drop-in gains
+`Domains=~.` so both paths send every lookup to the configured servers.

@@ -729,7 +729,7 @@ runcmd:
   # "127.0.1.1 <node name>", duplicates dropped. runs after cloud-init's
   # hostname modules, which rewrite the localhost line themselves.
   - |
-    awk -v ip="{{ .NodeIP }}" -v n="{{ .NodeName }}" '
+    awk -v ip="{{ .NodeIP }}" -v n="{{ .NodeNameLower }}" '
       $1 == ip { if (!ipdone) { print ip " " n; ipdone=1 } ; next }
       /^127\.0\.1\.1[ \t]/ { if (!lhdone) { print "127.0.1.1 " n; lhdone=1 } ; next }
       { print }

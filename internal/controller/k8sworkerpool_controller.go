@@ -1363,6 +1363,7 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 
 	userData, initscript, err := r.Renderer.Render(cloudinit.Params{
 		NodeName:               name,
+		NodeNameLower:          strings.ToLower(name),
 		NodeIP:                 ip,
 		CIDRPrefix:             cidrPrefix(pool.Spec.IPPlan.CIDR),
 		GatewayIP:              gatewayIP(pool.Spec.IPPlan.CIDR),
