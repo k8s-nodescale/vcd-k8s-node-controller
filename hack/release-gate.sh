@@ -146,6 +146,38 @@ grep -q apt_mirror "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates
 test -f "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" && ok "vCD profile template exists" || bad "vCD profile template missing"
 grep -q "Wait until the ingress-nginx" "$VCD_ANSIBLE/roles/k8s_addons_node_controller/tasks/main.yml" && ok "vCD chart install waits for ingress-nginx" || bad "vCD chart install does not wait for ingress-nginx"
 
+section "the vCD release matrix owns the guest defaults"
+has() { # has <file> <pattern> <label>
+  grep -q -- "$2" "$1" && ok "$3" || bad "$3"
+}
+hasnt() { # hasnt <file> <pattern> <label>
+  grep -q -- "$2" "$1" && bad "$3" || ok "$3"
+}
+has "$VCD_MODULE/variables.tf" 'sandbox_image = string' "module: versions declares sandbox_image"
+has "$VCD_MODULE/variables.tf" 'type = map(object({' "module: versions has a real type"
+hasnt "$VCD_MODULE/variables.tf" 'containerd_sandbox_image' "module: node_controller.bootstrap no longer carries the sandbox"
+has "$VCD_MODULE/locals.tf" 'local.target_version.sandbox_image' "module: sandbox comes from the matrix (profile value)"
+has "$VCD_MODULE/locals.tf" 'k8s_containerd_sandbox_image: "${local.target_version.sandbox_image}"' "module: sandbox comes from the matrix (cluster vars)"
+has "$VCD_MODULE/locals.tf" 'var.node_controller.bootstrap.apt_mirror != ""' "module: pool apt mirror falls back to os_config.apt_mirror"
+has "$VCD_MODULE/locals.tf" 'worker_hosts_content' "module: workers get their own /etc/hosts set"
+has "$VCD_MODULE/locals.tf" 'lower(node.name)' "module: worker hosts names are lower case"
+has "$VCD_MODULE/example.tfvars" 'sandbox_image = "registry.k8s.io/pause' "example.tfvars shows the sandbox in the matrix"
+hasnt "$VCD_MODULE/example.tfvars" 'cri-tools  =' "example.tfvars uses cri_tools"
+for t in containerd_config_common_v2.toml.j2 containerd_config_private.toml.j2 containerd_config_public.toml; do
+  has "$VCD_ANSIBLE/roles/prepare_k8s_nodes/templates/$t" '{{ k8s_containerd_sandbox_image }}' "ansible: $t renders the matrix sandbox"
+  hasnt "$VCD_ANSIBLE/roles/prepare_k8s_nodes/templates/$t" 'pause:' "ansible: $t has no literal pause image"
+done
+has "$VCD_ANSIBLE/roles/k8s_addons_node_controller_pool/templates/profile-spec.yaml.j2" 'sandboxImage: {{ k8s_containerd_sandbox_image' "ansible: profile renders the matrix sandbox"
+for t in userdata_w.yaml userdata_m.yaml userdata_dvm.yaml; do
+  has "$VCD_MODULE/templates/$t" 'nodescale.sources' "module: $t writes the mirror as the only apt source"
+  has "$VCD_MODULE/templates/$t" "if grep -q '^AllowUsers'" "module: $t appends AllowUsers when the image has no line"
+done
+if grep -A12 'templates/userdata_w.yaml' "$VCD_MODULE/locals.tf" | grep -q 'worker_hosts_content'; then
+  ok "module: the worker template renders the worker hosts set"
+else
+  bad "module: the worker template does not render worker_hosts_content"
+fi
+
 section "lab consumes the pushed module and a matching cache"
 REF=$(grep -o 'ref=[0-9a-f]\{7,\}' "$LAB_DIR/main.tf" | head -1 | cut -d= -f2)
 HEAD=$(git -C "$TF_VSPHERE" rev-parse HEAD)

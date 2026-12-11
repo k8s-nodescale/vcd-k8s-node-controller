@@ -235,3 +235,38 @@ that redefines the `[plugins.'io.containerd.grpc.v1.cri'.containers.runc.options
 table emptied `runtime_type` and pods could not start
 (`container.Runtime.Name must be set`). The current template sets only the
 options it owns, and the repaired node passes.
+
+## 2026-12-11: vCD, Terraform-built worker vs controller-built worker
+
+The vCD lab (`kion-web-devx`, k8s 1.35.9, containerd 2.2.1) was redeployed on
+1.4.8 and the two paths were compared node by node: `wrk-01` was built by
+Terraform + cloud-init + Ansible, `wrk-06` by the controller after a 5 -> 6
+scale. What matched: the account (1002/1003, `cluster admin`), kubelet, kubeadm
+and kubectl `1.35.9-1.1`, containerd 2.2.1, kernel `6.8.0-138`, the `/var` 10 G
+and `/var/lib` 30 G volumes and their `fstab` lines, `nf_conntrack_max =
+131072`, `ip_forward = 1`, `br_netfilter` + `overlay`, DNS and swap state, and
+kubelet `cgroupDriver: systemd`.
+
+Four differences remained, and all four were in the Terraform/Ansible bundle,
+not in the controller:
+
+| Difference | Terraform worker | Controller worker | Cause |
+| --- | --- | --- | --- |
+| apt sources | `archive.ubuntu.com` | the Nexus mirror | `templates/userdata_w.yaml` had no `apt.sources_list`; only the pool carried the mirror |
+| sshd `AllowUsers` | absent | `*@192.168.100.0/24` | the `runcmd` chain was `grep ... && sed ... && echo ...`, and `grep` fails on this image because it ships no `AllowUsers` line, so the whole chain stopped |
+| `/etc/hosts` | `KION-WEB-DEVX-*` in upper case, plus the DVM and `iaas.cloud.mts.ru` | lower-case cluster nodes only | `hosts_content` was one set for every template, in the module's upper-case name style |
+| containerd sandbox | `registry.k8s.io/pause:3.10.1` (Ansible template) | `k8s.gcr.io/pause:3.5` (profile literal) | the pause image was written six times by hand, so the two paths had drifted |
+
+The fixes: `sandbox_image` moved into the `versions` matrix (one value, rendered
+into the containerd templates, into `cluster_vars.yaml` and into the profile);
+`os_config.apt_mirror` became the single apt source for every guest
+(`nodescale.sources`, the image's own sources disabled), and
+`node_controller.bootstrap.apt_mirror` falls back to it; `AllowUsers` is
+extended the way the controller does it (`if the line exists, append to it,
+otherwise create it`); and workers get `worker_hosts_content`, lower case and
+cluster nodes only, while the control plane and the DVM keep the full set.
+
+Not compared: `/etc/containerd/config.toml` on the Terraform worker. The
+directory is `0700 root`, so the earlier read with the `kuberadm` user proved
+nothing; the file is only observable with `sudo`, and the DVM's public endpoint
+was unreachable at the time of writing.
