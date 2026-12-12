@@ -79,7 +79,7 @@ for a worker on this path.
 | 41 | Custom kernel/security sysctls (`99-unixteam-sysctl.conf`) | Ansible `add_custom_kernel_params` | **yes** | `bootstrap.sysctls` -> `99-zzz-nodescale.conf`, which sorts last so it wins |
 | 42 | `sysctl --system` | Ansible | **yes** | after the module loads |
 | 43 | Disable Ubuntu's apparmor profile for `runc` | Ansible `disable ubuntu's default apparmor runc profile` | **yes** | symlink into `/etc/apparmor.d/disable` + `apparmor_parser -R`; guarded, an image without apparmor is not an error |
-| 44 | containerd package | Ansible `install_k8s_binaries` | **partial** | installed only when the image has no containerd (with `conntrack`, `socat`, `cloud-guest-utils`) |
+| 44 | containerd package | Ansible `install_k8s_binaries` | **partial** | installed only when the image needs it (with `cloud-guest-utils`; 1.4.11 dropped `conntrack`/`socat`) |
 | 45 | containerd config, version-matched | Ansible `containerd_config_*.toml` | **yes** | base generated in the guest by `containerd config default`, so 1.x and 2.x get their own key layout |
 | 46 | Site values in a drop-in (`SystemdCgroup`, sandbox image, mirrors) | Ansible template | **yes** | `/etc/containerd/conf.d/10-nodescale.toml`, `imports` patched once, layout detected 1.x vs 2.x |
 | 47 | Registry TLS (`certs.d/<host>/hosts.toml`) | Ansible `Prepare containerd specific registry configs` | **yes** | for 2.x; 1.x uses `registry.mirrors` in the drop-in |
@@ -289,7 +289,7 @@ which is what the Terraform side writes, and the vCD Ansible drop-in gains
   and the image's second kernel (`6.8.0-155`) on every node built that way; the
   controller's guests, which stop the service first, carried none of them.
 
-Live check on the rebuilt vCD lab (2026-12-12, release 1.4.10), comparing
+Live check on the rebuilt vCD lab (2026-12-12, release 1.4.11), comparing
 `KION-WEB-DEVX-wrk-01` (Terraform/Ansible) with a worker the controller built
 from the pool after scaling it 5 -> 6:
 
@@ -300,9 +300,12 @@ from the pool after scaling it 5 -> 6:
 | kubelet/kubeadm/kubectl | `1.35.9-1.1`, held | same |
 | `unattended-upgrades` | not installed | not installed |
 | `ubuntu-pro-client` | absent | absent |
-| installed packages | 750 | 681 |
+| `conntrack`, `socat` | absent | absent |
+| installed packages | 750 | 679 |
 
-The 69-package difference is not runtime: 71 packages exist only on the
+`lab-verify.sh 1.4.11` printed 21 OK and no FAIL on the same run.
+
+The 71-package difference is not runtime: those packages exist only on the
 Terraform worker (`build-essential`, `gcc`/`g++` and their `-dev`/`libgcc-13-dev`
 chain, `python3-pip`/`-dev`/`python3-kubernetes` and its python deps, `yq`,
 `sshpass`, `whois`). `prepare_k8s_nodes/tasks/prepare_hosts.yaml:150-159`
@@ -311,10 +314,10 @@ installs them for Ansible itself - password ssh, `mkpasswd`, the
 chain in as its build dependency. A node the controller builds never runs
 Ansible against itself, so it has no use for them.
 
-Two packages were controller-only: `conntrack` and `socat`, installed on the
-same apt line as containerd. Neither is needed on the node - connection tracking
-is the kernel module behind kube-proxy's `ipvs` mode, kubelet's port-forward
-uses its own stream server, and nothing in either bootstrap calls the binaries.
-1.4.11 drops them from that line, so the two package sets differ only by what
-`prepare_hosts.yaml` installs for Ansible itself, and `cloud-guest-utils` stays
-on both (cloud-init grows the root disk with `growpart`).
+1.4.10 had already closed the two functional gaps (cri-tools, and the purge
+that kept `unattended-upgrades` and the 155 kernel on Terraform-built nodes);
+1.4.11 removed the last asymmetric packages, `conntrack` and `socat`, which sat
+on the containerd apt line although nothing on the node calls either binary -
+connection tracking is the kernel module behind kube-proxy's `ipvs` mode and
+kubelet's port-forward uses its own stream server. `cloud-guest-utils` stays on
+both: cloud-init grows the root disk with its `growpart`.
