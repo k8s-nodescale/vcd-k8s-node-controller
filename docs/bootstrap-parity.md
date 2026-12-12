@@ -275,3 +275,16 @@ was unreachable at the time of writing.
 lines now carry the lower-case kubelet name (`NodeNameLower`, render 0.8.1),
 which is what the Terraform side writes, and the vCD Ansible drop-in gains
 `Domains=~.` so both paths send every lookup to the configured servers.
+
+1.4.10 closes the package-level part of the comparison:
+
+- the worker's prerequisites install `cri-tools` at the release matrix's
+  version (`bootstrap.criToolsVersion`, rendered into `K8sWorkerProfile` from
+  `k8s_cri_tools`), so a controller-built node has `crictl` like a
+  Terraform-built one instead of missing the binary entirely;
+- the Terraform user-data stops `unattended-upgrades` before it purges the
+  package. The old single `apt-get purge ... 2>/dev/null || true` ran while
+  the service already held the dpkg lock, failed silently, and left
+  `unattended-upgrades`, `ubuntu-pro-client`, the `ubuntu-server` metapackage
+  and the image's second kernel (`6.8.0-155`) on every node built that way; the
+  controller's guests, which stop the service first, carried none of them.

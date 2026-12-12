@@ -24,7 +24,7 @@ import (
 
 // RenderVersion is bumped whenever the rendered output changes in a way that
 // matters to a running guest. It is stamped into every generated file.
-const RenderVersion = "0.8.1"
+const RenderVersion = "0.9.0"
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
@@ -77,6 +77,11 @@ type Params struct {
 	SSHAllowedSources []string
 	K8sVersion        string // apt version, e.g. "1.35.9-1.1"
 	K8sMinorRepo      string // e.g. "v1.35"
+	// CriToolsVersion is the apt version of cri-tools (crictl), e.g.
+	// "1.35.0-1.1". Empty installs whatever the Kubernetes source carries; the
+	// Terraform baseline installs it from the release matrix, so a worker
+	// without it is missing crictl entirely.
+	CriToolsVersion string
 	// K8sAptSource is the site mirror for the Kubernetes packages. Empty keeps
 	// the public pkgs.k8s.io repository.
 	K8sAptSource string
@@ -301,7 +306,7 @@ func specHash8(p Params) string {
 	for _, f := range []string{
 		p.NodeName, p.NodeIP, p.CIDRPrefix, p.GatewayIP, p.NICName,
 		p.DNSServersJSON, p.OSUser, p.K8sVersion, p.K8sMinorRepo, p.JoinEndpoint,
-		p.K8sAptSource, p.K8sAptKeyURL, p.ContainerdVersion,
+		p.K8sAptSource, p.K8sAptKeyURL, p.ContainerdVersion, p.CriToolsVersion,
 	} {
 		b.WriteString(f)
 		b.WriteByte('|')

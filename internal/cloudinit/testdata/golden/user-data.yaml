@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.8.1 hash=6c3f20792464
+# render=0.9.0 hash=0ccafaea5642
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -651,7 +651,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.8.1 hash=6c3f20792464"
+      log "starting prerequisites render=0.9.0 hash=0ccafaea5642"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -745,6 +745,7 @@ write_files:
 
       K8S_MINOR="v1.35"
       K8S_VERSION="1.35.9-1.1"
+      CRI_TOOLS_VERSION="1.35.0-1.1"
       if [[ -z "$K8S_MINOR" ]]; then
         log "bootstrap.k8sMinorRepo is empty; cannot configure the Kubernetes apt repository"
         exit 1
@@ -894,6 +895,18 @@ write_files:
         fi
         apt-mark hold kubelet kubeadm kubectl
       fi
+      # cri-tools is what provides crictl. The Terraform baseline installs it
+      # from the release matrix, so converge it to the declared version instead
+      # of leaving the worker without the binary; a worker created when no
+      # version is declared still gets whatever the Kubernetes source carries.
+      cri_want="${CRI_TOOLS_VERSION}"
+      cri_have=$(dpkg-query -W -f='${Version}' cri-tools 2>/dev/null || true)
+      if [[ -n "$cri_want" && "$cri_have" != "$cri_want" ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+        apt-mark hold cri-tools
+      elif [[ -z "$cri_want" && -z "$cri_have" ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y cri-tools
+      fi
       systemctl enable kubelet
 
       touch "$MARKER"
@@ -910,7 +923,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.8.1 hash=6c3f20792464"
+      log "starting join render=0.9.0 hash=0ccafaea5642"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

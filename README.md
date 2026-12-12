@@ -147,6 +147,7 @@ One `K8sWorkerPool` describes the worker set of a single cluster. You own
 | `bootstrap.dns` | no | Resolvers written into the guest. |
 | `bootstrap.k8sVersion` | no | Full apt version pinned in the guest, e.g. `1.35.9-1.1`. |
 | `bootstrap.k8sMinorRepo` | no | `pkgs.k8s.io` minor repo, e.g. `v1.35`. |
+| `bootstrap.criToolsVersion` | no | Apt version of `cri-tools` (the package that ships `crictl`), e.g. `1.35.0-1.1`. The Terraform baseline installs the release matrix's version; empty installs whatever the Kubernetes apt source carries. |
 | `bootstrap.ntpServers[]` | no | chrony sources, each written as `server <host> iburst` in a marked block of `/etc/chrony/chrony.conf`. Empty keeps the image's sources; the installation default applies when the chart sets one. |
 | `bootstrap.caBundleRef` | no | `{kind, name, namespace, key}` of a ConfigMap (default) or Secret holding the PEM bundle to trust in the guest. Usually inherited from the installation, see [Guest policy](#guest-policy-containerd-and-the-ca-bundle). |
 | `bootstrap.sysctls` | no | Extra kernel parameters, written to `/etc/sysctl.d/99-zzz-nodescale.conf` (last in name order, so they win) and applied with `sysctl --system`. The Kubernetes-required ones are always written. The guest reads every configured key back afterwards and logs a warning when one is not live, which is what a parameter of an unloaded module looks like. |
@@ -314,6 +315,7 @@ spec:
   ntpServers: [10.99.6.3, 10.97.6.3]
   k8sVersion: 1.28.15-1.1
   k8sMinorRepo: v1.28
+  criToolsVersion: 1.28.0-1.1
   k8sAptSource: https://nexus.example/repository/k8s.core.stable.v1.28
   k8sAptKeyUrl: https://nexus.example/repository/hosted-repokeys/...gpg
   containerd:
@@ -1010,6 +1012,7 @@ spec:
     dns: ["10.74.64.91", "10.73.1.45"]
     k8sVersion: 1.28.15-1.1          # a version the apt repository carries
     k8sMinorRepo: v1.28
+    criToolsVersion: 1.28.0-1.1      # cri-tools carries crictl
     # Guest policy is normally installation-wide (the nodescale-bootstrap
     # ConfigMap, see "Guest policy"); a pool names a field only to differ:
     # ntpServers: [ntp1.example.com, ntp2.example.com]
@@ -2463,7 +2466,7 @@ Build locally (the Dockerfile uses `golang:1.27.1-alpine` and
 `gcr.io/distroless/static:nonroot`):
 
 ```
-docker build -t docker.io/werton13/vcd-k8s-node-controller:1.4.9 .
+docker build -t docker.io/werton13/vcd-k8s-node-controller:1.4.10 .
 ```
 
 Public module defaults are used inside the build. On a restricted network,
@@ -2473,14 +2476,14 @@ override them:
 docker build \
   --build-arg GOPROXY=https://nexus.example.com/repository/golang/ \
   --build-arg GOSUMDB=off \
-  -t docker.io/werton13/vcd-k8s-node-controller:1.4.9 .
+  -t docker.io/werton13/vcd-k8s-node-controller:1.4.10 .
 ```
 
 Push (or use `make image-push`):
 
 ```
 docker login docker.io
-docker push docker.io/werton13/vcd-k8s-node-controller:1.4.9
+docker push docker.io/werton13/vcd-k8s-node-controller:1.4.10
 docker push docker.io/werton13/vcd-k8s-node-controller:latest
 ```
 

@@ -61,6 +61,7 @@ type guestBootstrap struct {
 	KernelModules          []string
 	K8sVersion             string
 	K8sMinorRepo           string
+	CriToolsVersion        string
 	K8sAptSource           string
 	K8sAptKeyURL           string
 	ContainerdVersion      string
@@ -170,6 +171,7 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		DNS:               append([]string(nil), spec.DNS...),
 		K8sVersion:        spec.K8sVersion,
 		K8sMinorRepo:      spec.K8sMinorRepo,
+		CriToolsVersion:   spec.CriToolsVersion,
 		K8sAptSource:      spec.K8sAptSource,
 		K8sAptKeyURL:      spec.K8sAptKeyURL,
 		SSHAuthorizedKeys: cloudinit.SSHKeyLines(spec.SSHAuthorizedKey, refKeys),

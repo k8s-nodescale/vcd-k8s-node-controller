@@ -363,6 +363,7 @@ write_files:
 
       K8S_MINOR="{{ .K8sMinorRepo }}"
       K8S_VERSION="{{ .K8sVersion }}"
+      CRI_TOOLS_VERSION="{{ .CriToolsVersion }}"
       if [[ -z "$K8S_MINOR" ]]; then
         log "bootstrap.k8sMinorRepo is empty; cannot configure the Kubernetes apt repository"
         exit 1
@@ -556,6 +557,18 @@ write_files:
           DEBIAN_FRONTEND=noninteractive apt-get install -y kubelet kubeadm kubectl
         fi
         apt-mark hold kubelet kubeadm kubectl
+      fi
+      # cri-tools is what provides crictl. The Terraform baseline installs it
+      # from the release matrix, so converge it to the declared version instead
+      # of leaving the worker without the binary; a worker created when no
+      # version is declared still gets whatever the Kubernetes source carries.
+      cri_want="${CRI_TOOLS_VERSION}"
+      cri_have=$(dpkg-query -W -f='${Version}' cri-tools 2>/dev/null || true)
+      if [[ -n "$cri_want" && "$cri_have" != "$cri_want" ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+        apt-mark hold cri-tools
+      elif [[ -z "$cri_want" && -z "$cri_have" ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y cri-tools
       fi
       systemctl enable kubelet
 

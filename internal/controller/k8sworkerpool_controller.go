@@ -1378,6 +1378,7 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		SSHAuthorizedKeys:      guest.SSHAuthorizedKeys,
 		SSHAllowedSources:      guest.SSHAllowedSources,
 		K8sVersion:             guest.K8sVersion,
+		CriToolsVersion:        guest.CriToolsVersion,
 		K8sMinorRepo:           guest.K8sMinorRepo,
 		K8sAptSource:           guest.K8sAptSource,
 		K8sAptKeyURL:           guest.K8sAptKeyURL,

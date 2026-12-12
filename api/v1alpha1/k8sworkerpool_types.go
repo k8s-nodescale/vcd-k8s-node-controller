@@ -387,6 +387,13 @@ type BootstrapConfig struct {
 	K8sVersion   string   `json:"k8sVersion,omitempty"`
 	K8sMinorRepo string   `json:"k8sMinorRepo,omitempty"`
 
+	// CriToolsVersion is the apt version of the cri-tools package (crictl), e.g.
+	// 1.35.0-1.1. The Terraform baseline installs it from the same version
+	// matrix as the Kubernetes packages; a worker without it has no crictl at
+	// all. Empty installs whatever the Kubernetes apt source carries.
+	// +optional
+	CriToolsVersion string `json:"criToolsVersion,omitempty"`
+
 	// K8sAptSource is the apt source line for the Kubernetes packages, e.g.
 	// https://nexus.example.com/repository/k8s.core.stable.v1.28. Empty keeps
 	// the public pkgs.k8s.io repository, which an isolated environment cannot
