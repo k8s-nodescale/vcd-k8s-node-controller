@@ -5,6 +5,10 @@
 #
 # Usage: hack/release-gate.sh [version]
 #   version defaults to TAG in the Makefile.
+#   HARBOR=required (default) also proves the image and the chart are published
+#   to Harbor; HARBOR=optional skips those three checks with SKIP lines, for the
+#   networks where sregistry.mts.ru does not resolve. The lab consumes gh-pages
+#   and Docker Hub, so the release is still one artifact either way.
 # Environment (defaults are this workstation's layout):
 #   WORK, TF_VSPHERE, ANSIBLE, VCD_MODULE, VCD_ANSIBLE, LAB_DIR, VCD_TFVARS
 # The Docker CLI and Helm OCI auth must already be logged in for the registry
@@ -21,6 +25,8 @@ VCD_ANSIBLE=${VCD_ANSIBLE:-$WORK/PROJECTS/terraform-projects/tf-vcloud/k8s-kubea
 LAB_DIR=${LAB_DIR:-$WORK/WORK_2026/tf_k8s_vsphere_r8_test}
 VCD_TFVARS=${VCD_TFVARS:-$WORK/PROJECTS/terraform-projects/tf-vcloud/tf-vcloud-test-dev_2026/terraform.tfvars}
 VCD_LAB_DIR=${VCD_LAB_DIR:-$(dirname "$VCD_TFVARS")}
+HARBOR_MODE=${HARBOR:-required}
+VSPHERE_MODE=${VSPHERE:-required}
 HARBOR=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller
 HARBOR_CHART=oci://sregistry.mts.ru/k8s-nodescale
 DOCKER=docker.io/werton13/vcd-k8s-node-controller
@@ -29,6 +35,7 @@ PAGES=https://k8s-nodescale.github.io/vcd-k8s-node-controller
 FAIL=0
 ok()  { printf 'OK    %s\n' "$*"; }
 bad() { printf 'FAIL  %s\n' "$*"; FAIL=1; }
+skip() { printf 'SKIP  %s\n' "$*"; }
 section() { printf '\n== %s\n' "$*"; }
 
 eq() { # eq <label> <expected> <actual>
@@ -43,18 +50,30 @@ eq "Chart version" "$VERSION" "$(sed -n 's/^version: //p' "$ROOT/charts/vcd-node
 eq "Chart appVersion" "$VERSION" "$(sed -n 's/^appVersion: "\(.*\)"/\1/p' "$ROOT/charts/vcd-nodescale/Chart.yaml")"
 eq "ansible chart_version" "$VERSION" "$(sed -n 's/^node_controller_chart_version: "\(.*\)"/\1/p' "$ANSIBLE/roles/k8s_addons_node_controller/defaults/main.yml")"
 eq "ansible image_tag" "$VERSION" "$(sed -n 's/^node_controller_image_tag: "\(.*\)"/\1/p' "$ANSIBLE/roles/k8s_addons_node_controller/defaults/main.yml")"
-eq "vSphere module pins (2)" "2" "$(grep -c "optional(string, \"$VERSION\")" "$TF_VSPHERE/variables.tf")"
+if [[ "$VSPHERE_MODE" == "optional" ]]; then
+  skip "vSphere module pins (VSPHERE=optional)"
+else
+  eq "vSphere module pins (2)" "2" "$(grep -c "optional(string, \"$VERSION\")" "$TF_VSPHERE/variables.tf")"
+fi
 eq "vCD module pins (2)" "2" "$(grep -c "optional(string, \"$VERSION\")" "$VCD_MODULE/variables.tf")"
 eq "vCD role chart_version" "$VERSION" "$(sed -n 's/^node_controller_chart_version: "\(.*\)"/\1/p' "$VCD_ANSIBLE/roles/k8s_addons_node_controller/defaults/main.yml")"
 eq "vCD role image_tag" "$VERSION" "$(sed -n 's/^node_controller_image_tag: "\(.*\)"/\1/p' "$VCD_ANSIBLE/roles/k8s_addons_node_controller/defaults/main.yml")"
-eq "lab tfvars chart_version" "$VERSION" "$(sed -n 's/^[[:space:]]*chart_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$LAB_DIR/nscl_dev.tfvars")"
-eq "lab tfvars image_tag" "$VERSION" "$(sed -n 's/^[[:space:]]*image_tag[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$LAB_DIR/nscl_dev.tfvars")"
+if [[ "$VSPHERE_MODE" == "optional" ]]; then
+  skip "vSphere lab tfvars pins (VSPHERE=optional)"
+else
+  eq "lab tfvars chart_version" "$VERSION" "$(sed -n 's/^[[:space:]]*chart_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$LAB_DIR/nscl_dev.tfvars")"
+  eq "lab tfvars image_tag" "$VERSION" "$(sed -n 's/^[[:space:]]*image_tag[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$LAB_DIR/nscl_dev.tfvars")"
+fi
 eq "vCD tfvars chart_version" "$VERSION" "$(sed -n 's/^[[:space:]]*chart_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$VCD_TFVARS")"
 eq "vCD tfvars image_tag" "$VERSION" "$(sed -n 's/^[[:space:]]*image_tag[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$VCD_TFVARS")"
 
 section "repositories clean and pushed"
 for repo in "$ROOT" "$ANSIBLE" "$TF_VSPHERE" "$VCD_MODULE" "$VCD_ANSIBLE"; do
   name=$(basename "$repo")
+  if [[ "$VSPHERE_MODE" == "optional" && ( "$repo" == "$ANSIBLE" || "$repo" == "$TF_VSPHERE" ) ]]; then
+    skip "$name (VSPHERE=optional)"
+    continue
+  fi
   dirty=$(git -C "$repo" status --porcelain | wc -l)
   branch=$(git -C "$repo" rev-parse --abbrev-ref HEAD)
   if git -C "$repo" rev-parse "origin/$branch" >/dev/null 2>&1; then
@@ -178,6 +197,10 @@ else
   bad "module: the worker template does not render worker_hosts_content"
 fi
 
+if [[ "$VSPHERE_MODE" == "optional" ]]; then
+  section "vSphere lab module (skipped)"
+  skip "vSphere lab module ref and cache (VSPHERE=optional)"
+else
 section "lab consumes the pushed module and a matching cache"
 REF=$(grep -o 'ref=[0-9a-f]\{7,\}' "$LAB_DIR/main.tf" | head -1 | cut -d= -f2)
 HEAD=$(git -C "$TF_VSPHERE" rev-parse HEAD)
@@ -200,6 +223,8 @@ if [[ -d "$MOD" ]]; then
   fi
 else
   bad "no module cache at $MOD"
+fi
+
 fi
 
 chart_content() { # <tgz> <label>: compare what a published chart contains to the tree
@@ -267,16 +292,25 @@ else
 fi
 
 section "published artifacts"
-docker manifest inspect "$HARBOR:$VERSION" >/dev/null 2>&1 && ok "Harbor image $VERSION exists" || bad "Harbor image $VERSION missing"
+if [[ "$HARBOR_MODE" == "optional" ]]; then
+  skip "Harbor image $VERSION (HARBOR=optional)"
+else
+  docker manifest inspect "$HARBOR:$VERSION" >/dev/null 2>&1 && ok "Harbor image $VERSION exists" || bad "Harbor image $VERSION missing"
+fi
 docker manifest inspect "$DOCKER:$VERSION" >/dev/null 2>&1 && ok "Docker Hub image $VERSION exists" || bad "Docker Hub image $VERSION missing"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' "$PAGES/vcd-nodescale-$VERSION.tgz")
 [[ "$CODE" == "200" ]] && ok "gh-pages chart $VERSION resolves (200)" || bad "gh-pages chart $VERSION returns $CODE"
 
-LOCAL_ID=$(docker image inspect -f '{{.Id}}' "$HARBOR:$VERSION" 2>/dev/null || true)
+if [[ "$HARBOR_MODE" == "optional" ]]; then
+  LOCAL_ID=$(docker image inspect -f '{{.Id}}' "$DOCKER:$VERSION" 2>/dev/null || true)
+  skip "Harbor image digest (HARBOR=optional)"
+else
+  LOCAL_ID=$(docker image inspect -f '{{.Id}}' "$HARBOR:$VERSION" 2>/dev/null || true)
+fi
 if [[ -z "$LOCAL_ID" ]]; then
   bad "no local image $HARBOR:$VERSION to compare"
 else
-  for img in "$HARBOR:$VERSION" "$DOCKER:$VERSION"; do
+  for img in $( [[ "$HARBOR_MODE" == "optional" ]] && echo "$DOCKER:$VERSION" || echo "$HARBOR:$VERSION $DOCKER:$VERSION" ); do
     docker pull -q "$img" >/dev/null 2>&1
     id=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || true)
     [[ "$id" == "$LOCAL_ID" ]] && ok "published $(basename "$img") digest matches the built image" || bad "published $img differs from the built image"
@@ -284,7 +318,9 @@ else
 fi
 if [[ -n "$TGZ" ]]; then
 CHART_PULL="$TMP/pulled"; mkdir -p "$CHART_PULL"
-if helm pull "$HARBOR_CHART/vcd-nodescale" --version "$VERSION" -d "$CHART_PULL" >/dev/null 2>&1; then
+if [[ "$HARBOR_MODE" == "optional" ]]; then
+  skip "Harbor chart $VERSION (HARBOR=optional)"
+elif helm pull "$HARBOR_CHART/vcd-nodescale" --version "$VERSION" -d "$CHART_PULL" >/dev/null 2>&1; then
   chart_content "$CHART_PULL/vcd-nodescale-$VERSION.tgz" "Harbor chart"
 else
   bad "cannot pull the chart from Harbor"
