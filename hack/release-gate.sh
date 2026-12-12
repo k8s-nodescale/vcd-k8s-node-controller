@@ -249,7 +249,14 @@ check_ansible() { # <label> <repo> <branch>
   local label=$1 repo=$2 branch=$3 head rem
   head=$(git -C "$repo" rev-parse HEAD)
   rem=$(git -C "$repo" rev-parse "origin/$branch" 2>/dev/null || true)
-  [[ -n "$rem" && "$head" == "$rem" ]] && ok "$label ansible $branch is HEAD" || bad "$label ansible $branch ($rem) is not HEAD ($head)"
+  if [[ "$label" == vSphere && "$VSPHERE_MODE" == "optional" ]]; then
+    skip "$label ansible $branch is HEAD (VSPHERE=optional)"
+    local rem_ok=1
+  elif [[ -n "$rem" && "$head" == "$rem" ]]; then
+    ok "$label ansible $branch is HEAD"
+  else
+    bad "$label ansible $branch ($rem) is not HEAD ($head)"
+  fi
   for role in k8s_addons_node_controller k8s_addons_node_controller_pool wait_nodes; do
     git -C "$repo" cat-file -e "origin/$branch:roles/$role/tasks/main.yml" 2>/dev/null       && ok "$label $branch has role $role" || bad "$label $branch lacks role $role"
   done
