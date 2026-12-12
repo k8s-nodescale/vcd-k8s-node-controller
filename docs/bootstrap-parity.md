@@ -288,3 +288,33 @@ which is what the Terraform side writes, and the vCD Ansible drop-in gains
   `unattended-upgrades`, `ubuntu-pro-client`, the `ubuntu-server` metapackage
   and the image's second kernel (`6.8.0-155`) on every node built that way; the
   controller's guests, which stop the service first, carried none of them.
+
+Live check on the rebuilt vCD lab (2026-12-12, release 1.4.10), comparing
+`KION-WEB-DEVX-wrk-01` (Terraform/Ansible) with a worker the controller built
+from the pool after scaling it 5 -> 6:
+
+| Item | Terraform worker | Controller worker |
+| --- | --- | --- |
+| kernel | `6.8.0-138-generic`, only `linux-image-6.8.0-138` | same |
+| `cri-tools` | `1.35.0-1.1`, held, `crictl` in `/usr/bin` | same |
+| kubelet/kubeadm/kubectl | `1.35.9-1.1`, held | same |
+| `unattended-upgrades` | not installed | not installed |
+| `ubuntu-pro-client` | absent | absent |
+| installed packages | 750 | 681 |
+
+The 69-package difference is not runtime: 71 packages exist only on the
+Terraform worker (`build-essential`, `gcc`/`g++` and their `-dev`/`libgcc-13-dev`
+chain, `python3-pip`/`-dev`/`python3-kubernetes` and its python deps, `yq`,
+`sshpass`, `whois`). `prepare_k8s_nodes/tasks/prepare_hosts.yaml:150-159`
+installs them for Ansible itself - password ssh, `mkpasswd`, the
+`kubernetes.core` modules and manifest parsing - and pip pulls the compiler
+chain in as its build dependency. A node the controller builds never runs
+Ansible against itself, so it has no use for them.
+
+Two packages were controller-only: `conntrack` and `socat`, installed on the
+same apt line as containerd. Neither is needed on the node - connection tracking
+is the kernel module behind kube-proxy's `ipvs` mode, kubelet's port-forward
+uses its own stream server, and nothing in either bootstrap calls the binaries.
+1.4.11 drops them from that line, so the two package sets differ only by what
+`prepare_hosts.yaml` installs for Ansible itself, and `cloud-guest-utils` stays
+on both (cloud-init grows the root disk with `growpart`).

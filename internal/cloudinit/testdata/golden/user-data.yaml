@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.9.0 hash=0ccafaea5642
+# render=0.9.1 hash=9d47d5ee8e88
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -651,7 +651,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.9.0 hash=0ccafaea5642"
+      log "starting prerequisites render=0.9.1 hash=9d47d5ee8e88"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -784,17 +784,22 @@ write_files:
       # 3. containerd. The version is part of the declaration: when the image
       #     carries a different one, converge to the version the Terraform
       #     workers run instead of silently keeping the image's runtime.
+      #     cloud-guest-utils stays because growpart comes from it and cloud-init
+      #     grows the root disk with it; conntrack and socat are not installed:
+      #     nothing on the node calls them (connection tracking is the kernel
+      #     module behind kube-proxy's ipvs mode), and the Terraform workers
+      #     never had them, so the two package sets now match.
       ctrd_want=""
       ctrd_have=$(dpkg-query -W -f='${Version}' containerd 2>/dev/null || true)
       ctrd_replaced=0
       if ! command -v containerd >/dev/null 2>&1 || { [[ -n "$ctrd_want" ]] && [[ "$ctrd_have" != "$ctrd_want" ]]; }; then
         apt-get update -y
         if [[ -n "$ctrd_want" ]]; then
-          DEBIAN_FRONTEND=noninteractive apt-get install -y "containerd=${ctrd_want}" conntrack socat cloud-guest-utils
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "containerd=${ctrd_want}" cloud-guest-utils
           apt-mark hold containerd
           ctrd_replaced=1
         else
-          DEBIAN_FRONTEND=noninteractive apt-get install -y containerd conntrack socat cloud-guest-utils
+          DEBIAN_FRONTEND=noninteractive apt-get install -y containerd cloud-guest-utils
         fi
       fi
       if [[ "$ctrd_replaced" == "1" ]]; then
@@ -923,7 +928,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.9.0 hash=0ccafaea5642"
+      log "starting join render=0.9.1 hash=9d47d5ee8e88"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then
