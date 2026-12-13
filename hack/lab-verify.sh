@@ -158,6 +158,46 @@ while read -r name ip; do
   fi
 done < "$TMP/workers.txt"
 
+if [[ "$LAB_PLATFORM" == "vsphere" ]]; then
+  # kubelet starts every node with --cloud-provider=external, so each one carries
+  # node.cloudprovider.kubernetes.io/uninitialized:NoSchedule until the vSphere
+  # cloud-controller-manager initialises it. This lab's CPI cannot do that (its
+  # account may not sweep the datacenter) and re-adds the taint every ~5 s, so
+  # the lab procedure parks it (hack/lab-park-cpi.sh) and strips the taint once.
+  # A parked CPI is therefore the expected state; a taint is the failure.
+  section "cloud provider (CPI)"
+  python3 - "$TMP/nodes.json" > "$TMP/cpi.txt" <<'CPIEOF'
+import json,sys
+d=json.load(open(sys.argv[1]))
+bad=[]
+for n in d["items"]:
+    for t in n["spec"].get("taints") or []:
+        if t["key"].startswith("node.cloudprovider.kubernetes.io/"):
+            bad.append(f'{n["metadata"]["name"]}:{t["key"]}:{t["effect"]}')
+print("\n".join(bad))
+CPIEOF
+  # python prints "" (a bare newline) when there is nothing to report: test the
+  # content, not the file size, or every healthy run fails this check.
+  if [[ -n "$(tr -d '\n' < "$TMP/cpi.txt")" ]]; then
+    bad "cloud-provider taint still present on $(grep -c . "$TMP/cpi.txt") node(s): $(tr '\n' ' ' < "$TMP/cpi.txt")"
+  else
+    ok "no node.cloudprovider.kubernetes.io taint on any node"
+  fi
+  k -n kube-system get pods -o wide > "$TMP/pods.txt"
+  CCM=$(grep -cE "cloud-controller-manager.*Running" "$TMP/pods.txt" || true)
+  if [[ "${CCM:-0}" -gt 0 ]]; then
+    ok "cloud-controller-manager running ($CCM pod(s))"
+  else
+    DS=$(k -n kube-system get ds vsphere-cloud-controller-manager -o name 2>/dev/null | grep -c daemonset || true)
+    if [[ "${DS:-0}" -eq 0 ]]; then
+      ok "CPI parked for the lab (DaemonSet absent), taint cleared outside it"
+    else
+      RDY=$(k -n kube-system get ds vsphere-cloud-controller-manager -o jsonpath='{.status.numberReady}' 2>/dev/null | tr -d '\r')
+      [[ "${RDY:-1}" == "0" ]] && ok "CPI parked for the lab (DaemonSet scaled to 0), taint cleared outside it"         || bad "cloud-controller-manager not running and not parked (ready=${RDY:-?})"
+    fi
+  fi
+fi
+
 section "management page"
 if [[ "$LAB_PLATFORM" == "vcd" ]]; then
   NODE_IP=$(jget "$TMP/nodes.json" 'next(a["address"] for n in x["items"] for a in n["status"]["addresses"] if a["type"]=="InternalIP")')
