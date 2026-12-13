@@ -18,10 +18,10 @@ func TestToCloudInitDisksOrdersByBusUnit(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d disks, want 2", len(got))
 	}
-	if got[0].Device != "/dev/sdb" || got[0].Mount != "/var" || got[0].VG != "data1_vg" {
+	if got[0].Bus != 1 || got[0].Unit != 0 || got[0].Mount != "/var" || got[0].VG != "data1_vg" {
 		t.Fatalf("unexpected first disk: %#v", got[0])
 	}
-	if got[1].Device != "/dev/sdc" || got[1].Mount != "/var/lib" || got[1].VG != "data2_vg" {
+	if got[1].Bus != 1 || got[1].Unit != 1 || got[1].Mount != "/var/lib" || got[1].VG != "data2_vg" {
 		t.Fatalf("unexpected second disk: %#v", got[1])
 	}
 	if !reflect.DeepEqual(got[0].RsyncExcludes, []string{"/lib"}) {
@@ -40,7 +40,9 @@ func TestToCloudInitDisksDefaultsBusOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("toCloudInitDisks: %v", err)
 	}
-	if got[0].Device != "/dev/sdb" || got[1].Device != "/dev/sdc" {
-		t.Fatalf("unexpected devices: %#v", []string{got[0].Device, got[1].Device})
+	// The default layout puts the data disks on bus 1, units 0 and 1; the guest
+	// resolves them by that address, never by the kernel letter.
+	if got[0].Bus != 1 || got[0].Unit != 0 || got[1].Bus != 1 || got[1].Unit != 1 {
+		t.Fatalf("unexpected addresses: %#v", got)
 	}
 }

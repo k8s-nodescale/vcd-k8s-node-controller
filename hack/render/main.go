@@ -17,7 +17,8 @@ import (
 )
 
 type diskSpec struct {
-	Device        string   `json:"device"`
+	Bus           int      `json:"bus"`
+	Unit          int      `json:"unit"`
 	VG            string   `json:"vg"`
 	LV            string   `json:"lv"`
 	TempMount     string   `json:"tempMount"`
@@ -69,23 +70,23 @@ func main() {
 	must(err)
 
 	p := cloudinit.Params{
-		NodeName:         s.NodeName,
-		NodeIP:           s.NodeIP,
-		CIDRPrefix:       s.CIDRPrefix,
-		GatewayIP:        s.GatewayIP,
-		NICName:          s.NICName,
-		DNSServersJSON:   string(dns),
-		OSUser:           s.OSUser,
-		OSPasswordHash:   s.OSPasswordHash,
-		SSHAuthorizedKey: s.SSHAuthorizedKey,
-		K8sVersion:       s.K8sVersion,
-		K8sMinorRepo:     s.K8sMinorRepo,
-		JoinEndpoint:     s.JoinEndpoint,
-		JoinCommand:      join,
+		NodeName:          s.NodeName,
+		NodeIP:            s.NodeIP,
+		CIDRPrefix:        s.CIDRPrefix,
+		GatewayIP:         s.GatewayIP,
+		NICName:           s.NICName,
+		DNSServersJSON:    string(dns),
+		OSUser:            s.OSUser,
+		OSPasswordHash:    s.OSPasswordHash,
+		SSHAuthorizedKeys: cloudinit.SSHKeyLines(s.SSHAuthorizedKey, ""),
+		K8sVersion:        s.K8sVersion,
+		K8sMinorRepo:      s.K8sMinorRepo,
+		JoinEndpoint:      s.JoinEndpoint,
+		JoinCommand:       join,
 	}
 	for _, d := range s.Disks {
 		p.Disks = append(p.Disks, cloudinit.DiskParam{
-			Device: d.Device, VG: d.VG, LV: d.LV, TempMount: d.TempMount,
+			Bus: d.Bus, Unit: d.Unit, VG: d.VG, LV: d.LV, TempMount: d.TempMount,
 			Mount: d.Mount, FSType: d.FSType, SizeGB: d.SizeGB,
 			RsyncExcludes: d.RsyncExcludes,
 		})

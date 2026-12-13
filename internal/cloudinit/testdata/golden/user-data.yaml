@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.4.1 hash=e46f7a26d589
+# render=0.9.2 hash=9c470fc74e5c
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -8,6 +8,16 @@ users:
   - name: ubuntu
     groups: [sudo]
     shell: /bin/bash
+    # The Terraform path passes vm_user_displayname; the same value here keeps
+    # the account's GECOS identical whichever path built the worker.
+    gecos: "cluster admin"
+    # Pinned, because useradd's allocation depends on creation order: the
+    # Terraform path creates another account first, so the same image produced
+    # uid 1003 there and 1002 here.
+    uid: 1002
+    # cloud-init cannot set a gid; the group is created in bootcmd with the
+    # declared one, and this makes it the account's primary group.
+    primary_group: ubuntu
     # cloud-init locks the account when a passwd hash is set unless this is
     # false; a locked account cannot authenticate for sudo, which the operator
     # needs on a guest that failed a stage.
@@ -38,6 +48,32 @@ package_upgrade: false
 # customization-phases.md §4.2 - work that can fail slowly or needs a retry
 # belongs in a systemd unit, not here.
 bootcmd:
+  # The account's group must exist before the users module runs, and cloud-init
+  # offers no gid field: create it with the declared id. Already a group is not
+  # an error - the id is then whatever the image had (a collision the image
+  # itself would have reported).
+  - |
+    groupadd -g 1003 ubuntu 2>/dev/null || true
+  # The Terraform baseline owns /etc/netplan/01-netplan.yaml from cloud-init and
+  # deletes the image's 50-cloud-init.yaml there; vCD's own 99-netcfg-vmware.yaml
+  # is left as the customization engine wrote it. Same file and same removal
+  # here. The initscript's net stage cannot do it on its own: it runs before the
+  # engine renames what it finds, so on a controller-made worker the image's
+  # cloud-init file survived next to the other two and three configs claimed
+  # ens192.
+  - |
+    mkdir -p /etc/netplan
+    echo "network: {version: 2, renderer: networkd, ethernets: { ens192: {dhcp4: false, dhcp6: false, addresses: [192.0.2.10/24], routes: [{to: default, via: 192.0.2.1}], nameservers: {addresses: ["192.0.2.53"]}}}}" > /etc/netplan/01-netplan.yaml
+    chmod 600 /etc/netplan/01-netplan.yaml
+    rm -f /etc/netplan/50-cloud-init.yaml
+    netplan apply || true
+  # The image ships /etc/security/access.conf ending in "-:ALL:ALL" with
+  # pam_access enabled for login and sshd, so an account without an allow line
+  # cannot log in at all - console included. The Terraform baseline inserts the
+  # same line for the cluster account.
+  - |
+    grep -q '^+:ubuntu:ALL$' /etc/security/access.conf 2>/dev/null ||
+      sed -i '/^-:ALL:ALL/i +:ubuntu:ALL' /etc/security/access.conf
   - |
     if [ -x /usr/local/sbin/prepare-data-disks.sh ]; then
       /usr/local/sbin/prepare-data-disks.sh || echo "prepare-data-disks.sh failed, continuing"
@@ -47,27 +83,29 @@ bootcmd:
     systemctl enable --now --no-block k8s-node-prereqs.service || true
 
 write_files:
-  # Fallback network config for the case where the vCD customization phase did
-  # not run; the initscript writes 01-netplan.yaml and removes this file.
-  - path: /etc/netplan/50-cloud-init.yaml
-    permissions: '0600'
+  # The Terraform baseline writes the resolvers twice: netplan for the
+  # interface and a resolved drop-in. Netplan alone is enough until a second
+  # source (a DHCP lease on another NIC, a package that ships its own drop-in)
+  # takes the default route; Domains=~. pins the global resolver set.
+  - path: /etc/systemd/resolved.conf.d/nodescale.conf
+    permissions: '0644'
     content: |
-      network:
-        version: 2
-        ethernets:
-          ens192:
-            dhcp4: false
-            addresses: [192.0.2.10/24]
-            routes:
-              - to: default
-                via: 192.0.2.1
-            nameservers:
-              addresses: ["192.0.2.53"]
+      [Resolve]
+      DNS=192.0.2.53
+      Domains=~.
 
   # Parity with the Terraform baseline: a password login that works when a
   # worker has to be rescued by hand. 0600 because sshd refuses a group- or
   # world-writable include file. The matching apt policy is written by the
   # pre-requisites script, after the Pro packages that own 10periodic are gone.
+  - path: /etc/sudoers.d/ubuntu
+    permissions: '0440'
+    content: |
+      # Written by the node controller, mirroring the Terraform baseline so a
+      # worker that failed a stage can be inspected without a password prompt.
+      Defaults:ubuntu !requiretty
+      ubuntu ALL=(ALL) NOPASSWD: ALL
+
   - path: /etc/ssh/sshd_config.d/01-k8s-auth.conf
     content: |
       PubkeyAuthentication yes
@@ -75,11 +113,22 @@ write_files:
       KbdInteractiveAuthentication yes
       PermitRootLogin no
     permissions: '0600'
+  # bootstrap.caBundleRef: one file per certificate, then one
+  # update-ca-certificates run in runcmd. The Terraform baseline does the same
+  # through cloud-init's ca_certs.trusted.
+  - path: /usr/local/share/ca-certificates/nodescale-00.crt
+    permissions: '0644'
+    content: |
+      -----BEGIN CERTIFICATE-----
+      MIIBszCCAVmgAwIBAgIUTESTCERT
+      -----END CERTIFICATE-----
 
   # The Terraform baseline writes every node of the cluster into /etc/hosts, so
   # a worker can resolve its peers before DNS knows them. The controller knows
   # the pool's own workers (and reads the cluster's Nodes), and appends rather
-  # than replacing the file cloud-init writes for the guest's own hostname.
+  # than replacing the file. The guest's own line is not ours to append: the
+  # hostname modules rewrite it after this step, so it is normalised in runcmd
+  # below instead. write_files runs before them in cloud_init_modules.
   - path: /etc/hosts
     append: true
     content: |
@@ -91,20 +140,24 @@ write_files:
     content: |
       overlay
       br_netfilter
+  # bootstrap.kernelModules: loaded before the sysctls below, because a
+  # conntrack parameter is silently dropped when its module is not there.
+  - path: /etc/modules-load.d/nodescale.conf
+    content: |
+      nf_conntrack
 
   - path: /etc/sysctl.d/k8s.conf
     content: |
       net.bridge.bridge-nf-call-iptables  = 1
       net.bridge.bridge-nf-call-ip6tables = 1
       net.ipv4.ip_forward                 = 1
-
-  - path: /etc/containerd/config.toml
+  # bootstrap.sysctls, last in lexical order on purpose: sysctl applies the
+  # directory in name order, so 99-zzz-nodescale.conf overrides the image's
+  # 99-unixteam-sysctl.conf instead of being overridden by it.
+  - path: /etc/sysctl.d/99-zzz-nodescale.conf
     content: |
-      version = 2
-      root = "/var/lib/containerd"
-      state = "/run/containerd"
-      [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
-        SystemdCgroup = true
+      net.core.rmem_max = 67108864
+      net.netfilter.nf_conntrack_max = 2621440
 
   - path: /etc/kubernetes/join-command.sh
     permissions: '0700'
@@ -354,6 +407,216 @@ write_files:
       log "done: $(df -h / | tail -n1)"
       exit 0
 
+  # The same Option A script the vCD initscript runs in postCustomization:
+  # LVM on the data disks, copy /var and /var/lib into the new volumes, fstab by
+  # UUID. vCD reboots the guest after customization; here the guest does it once
+  # from runcmd below, because moving /var only takes effect on the next boot.
+  - path: /usr/local/sbin/prepare-data-disks.sh
+    permissions: '0700'
+    content: |
+      #!/usr/bin/env bash
+      # Option A data-disk preparation, mirroring the Ansible prepare_k8s_nodes role:
+      #   LVM on the data disks -> temporary mounts -> move /var and /var/lib ->
+      #   rewrite fstab by UUID -> the guest is rebooted by vCD afterwards.
+      #
+      # The script never reboots: it runs during the vCD post-customization phase and
+      # vCD power-cycles the guest once the phase returns. A marker on the root
+      # filesystem keeps it idempotent, and LVM/filesystem creation is skipped when
+      # it already exists.
+      set -euo pipefail
+
+      MARKER=/etc/vcd-data-disks.done
+      LOG=/root/vcd-data-disks.log
+      exec >>"$LOG" 2>&1
+
+      log() {
+        echo "[$(date -Is)] $*"
+      }
+
+      if [[ -f "$MARKER" ]]; then
+        log "data disks already prepared; nothing to do"
+        exit 0
+      fi
+
+      for tool in pvcreate vgcreate lvcreate pvs vgs lvs mkfs blkid rsync blockdev mountpoint; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+          log "missing required tool: $tool"
+          exit 1
+        fi
+      done
+
+      # A data disk is identified by the SCSI address the platform attached it at
+      # (bus:unit), not by a kernel letter. /dev/sdb and /dev/sdc follow the order the
+      # guest happened to enumerate its disks in, and that order is not stable across
+      # clones: a controller-made worker came up with the 30G disk as sdb and the 10G
+      # one as sdc, pvcreate was refused on the wrong disk and the worker never joined.
+      # /dev/disk/by-path is built by udev from the address itself, so it always names
+      # the disk the spec asked for. Sizes are checked here and, when the address does
+      # not resolve at all (another controller layout), the one whole disk of the
+      # expected size is used; two matching disks is an error, never a guess.
+      dev_bytes() { blockdev --getsize64 "$1" 2>/dev/null || echo 0; }
+
+      whole_disk_by_size() { # size_gb -> /dev/sdX
+        local size_gb="$1" expected bytes p hits=()
+        expected=$((size_gb * 1024 * 1024 * 1024))
+        for p in /dev/sd*; do
+          [[ -b "$p" ]] || continue
+          # a partition table or any child means this is not a blank data disk
+          [[ -e "/sys/block/${p##*/}/${p##*/}1" ]] && continue
+          mountpoint -q "$p" 2>/dev/null && continue
+          bytes=$(dev_bytes "$p")
+          if (( bytes >= expected - 1073741824 && bytes <= expected + 1073741824 )); then
+            hits+=("$p")
+          fi
+        done
+        if (( ${#hits[@]} != 1 )); then
+          echo "about ${size_gb}G: expected one whole disk, found ${#hits[@]}${hits[*]:+: ${hits[*]}}" >&2
+          return 1
+        fi
+        printf '%s\n' "${hits[0]}"
+      }
+
+      resolve_device() { # bus unit size_gb -> /dev/disk/by-path/... or /dev/sdX
+        local bus="$1" unit="$2" size_gb="$3" i p
+        local expected=$((size_gb * 1024 * 1024 * 1024))
+        for i in $(seq 1 60); do
+          for p in /dev/disk/by-path/pci-*-scsi-"${bus}":*:"${unit}":0; do
+            [[ -b "$p" ]] || continue
+            if (( $(dev_bytes "$p") >= expected - 1073741824 )); then
+              printf '%s\n' "$p"
+              return 0
+            fi
+            echo "bus ${bus} unit ${unit} resolved to ${p}, which is not about ${size_gb}G; matching by size" >&2
+            break
+          done
+          if p=$(whole_disk_by_size "$size_gb"); then
+            echo "bus ${bus} unit ${unit} is not in by-path; using ${p} by size" >&2
+            printf '%s\n' "$p"
+            return 0
+          fi
+          sleep 2
+        done
+        echo "timed out resolving the data disk at bus ${bus} unit ${unit} (${size_gb}G)" >&2
+        return 1
+      }
+      prepare_disk() {
+        local dev="$1" vg="$2" lv="$3" temp="$4" fs="$5" size_gb="$6"
+        local lvdev existing_fs
+
+        # Resolve the address to the kernel name once: pvs reports /dev/sdX whatever
+        # path was used, and the "already a physical volume" test compares against it.
+        dev=$(readlink -f "$dev")
+
+        if pvs --noheadings -o pv_name "$dev" 2>/dev/null | grep -qw "$dev"; then
+          log "$dev is already an LVM physical volume"
+        else
+          # Never overwrite a disk that already carries a filesystem or partition
+          # table. A blank data disk has no signature.
+          if blkid -p "$dev" >/dev/null 2>&1; then
+            log "$dev already has a filesystem/partition signature; refusing to overwrite"
+            return 1
+          fi
+          log "creating physical volume on $dev"
+          pvcreate -ff -y "$dev"
+        fi
+
+        if ! vgs "$vg" >/dev/null 2>&1; then
+          log "creating volume group $vg"
+          vgcreate "$vg" "$dev"
+        fi
+
+        if ! lvs "$vg/$lv" >/dev/null 2>&1; then
+          log "creating logical volume $vg/$lv"
+          lvcreate -l 100%FREE -n "$lv" "$vg"
+        fi
+
+        lvdev=$(readlink -f "/dev/${vg}/${lv}")
+        existing_fs=$(blkid -p -s TYPE -o value "$lvdev" 2>/dev/null || true)
+        if [[ -n "$existing_fs" && "$existing_fs" != "$fs" ]]; then
+          log "$lvdev already contains filesystem $existing_fs, expected $fs; refusing to format"
+          return 1
+        fi
+        if [[ -z "$existing_fs" ]]; then
+          log "formatting $lvdev as $fs"
+          mkfs -t "$fs" "$lvdev"
+        fi
+
+        mkdir -p "$temp"
+        if ! mountpoint -q "$temp"; then
+          log "mounting $lvdev at $temp"
+          mount "$lvdev" "$temp"
+        fi
+      }
+
+      sync_data() {
+        local src="$1" dst="$2"
+        shift 2
+        local excludes=() e
+
+        if [[ ! -d "$src" ]]; then
+          log "source $src does not exist; skipping copy"
+          return 0
+        fi
+        # Skip only when the target volume already carries the data. The source being
+        # a mount point is not enough: on a controller-made worker /var or /var/lib
+        # can be mounted when this runs, and skipping there left the new volume empty
+        # (no /var/lib/dpkg, apt then failed with "Unable to acquire the dpkg frontend
+        # lock").
+        if [[ -n "$(ls -A "$dst" 2>/dev/null | grep -v '^lost+found$')" ]]; then
+          log "$dst already contains data; skipping copy of $src"
+          return 0
+        fi
+        if [[ -z "$(ls -A "$src" 2>/dev/null)" ]]; then
+          log "source $src is empty; skipping copy"
+          return 0
+        fi
+
+        for e in "$@"; do
+          excludes+=("--exclude=$e")
+        done
+        log "copying $src -> $dst (excludes: ${*:-none})"
+        rsync -aHAX --one-file-system "${excludes[@]}" "$src"/ "$dst"/
+
+        # Keep excluded child mount points present under the parent so the later
+        # nested mount (e.g. /var/lib on data2) has a directory to mount over.
+        for e in "$@"; do
+          mkdir -p "$dst$e"
+        done
+      }
+
+      write_fstab() {
+        local final="$1" temp="$2" vg="$3" lv="$4" fs="$5"
+        local lvdev uuid
+
+        lvdev=$(readlink -f "/dev/${vg}/${lv}")
+        uuid=$(blkid -s UUID -o value "$lvdev")
+        if [[ -z "$uuid" ]]; then
+          log "no UUID found on $lvdev"
+          return 1
+        fi
+
+        # Remove stale entries for the temporary and final mount points, but keep
+        # comments. The trailing whitespace in the pattern prevents /var from
+        # matching /var/lib.
+        sed -i "\#^[^#].*[[:space:]]${temp}[[:space:]]#d" /etc/fstab
+        sed -i "\#^[^#].*[[:space:]]${final}[[:space:]]#d" /etc/fstab
+        echo "UUID=$uuid $final $fs defaults 0 2" >>/etc/fstab
+        log "fstab entry: UUID=$uuid $final $fs"
+      }
+      disk_dev=$(resolve_device 0 1 10) || exit 1
+      prepare_disk "$disk_dev" "data1_vg" "data1_lv" "/data1" "ext4" 10
+      sync_data "/var" "/data1" "/lib"
+      write_fstab "/var" "/data1" "data1_vg" "data1_lv" "ext4"
+      disk_dev=$(resolve_device 0 2 30) || exit 1
+      prepare_disk "$disk_dev" "data2_vg" "data2_lv" "/data2" "ext4" 30
+      sync_data "/var/lib" "/data2"
+      write_fstab "/var/lib" "/data2" "data2_vg" "data2_lv" "ext4"
+
+      touch "$MARKER"
+      sync
+      log "data disks prepared; vCD reboots the guest after post-customization so the new mounts take effect"
+      exit 0
+
   - path: /usr/local/sbin/vcd-grow-data-disks.sh
     permissions: '0700'
     content: |
@@ -427,7 +690,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.4.1 hash=e46f7a26d589"
+      log "starting prerequisites render=0.9.2 hash=9c470fc74e5c"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -446,7 +709,59 @@ write_files:
         log "prerequisites already done"
         exit 0
       fi
-
+      # 0a. Package sources first: every later step installs something, and on
+      #     a network without internet access an image that still points at the
+      #     public archive fails at the first apt call. The Terraform baseline
+      #     replaces the sources list with the environment's mirror for the
+      #     same reason. The file is deb822, which both 22.04 and 24.04 read.
+      codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"
+      if [[ -z "$codename" ]]; then
+        log "cannot derive the release codename; bootstrap.apt.mirror cannot be applied"
+        exit 1
+      fi
+      mirror="https://mirror.example.com/ubuntu-noble"
+      suites=""
+      if [[ -z "$suites" ]]; then
+        suites="$codename $codename-updates $codename-backports $codename-security"
+      fi
+      components=""
+      if [[ -z "$components" ]]; then
+        components="main universe restricted multiverse"
+      fi
+      cat >/etc/apt/sources.list.d/nodescale.sources <<EOF
+      Types: deb
+      URIs: $mirror
+      Suites: $suites
+      Components: $components
+      EOF
+      # One active source only: a second copy makes apt fetch every index
+      # twice and, worse, keeps a URI that this network cannot reach. The
+      # Kubernetes repository added later is left alone.
+      for f in /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
+        [[ -e "$f" ]] || continue
+        case "$f" in
+          */nodescale.sources|*/kubernetes.list|*.disabled-by-nodescale) continue ;;
+        esac
+        mv -f "$f" "$f.disabled-by-nodescale"
+      done
+      if [[ -f /etc/apt/sources.list ]]; then
+        sed -ri 's@^([[:space:]]*deb[[:space:]])@# disabled by nodescale: \1@' /etc/apt/sources.list
+      fi
+      log "apt sources replaced with ${mirror} (${codename})"
+      # 0a. The image may carry the site's Kubernetes source without the key it
+      #     is signed with; the first apt-get update then fails on NO_PUBKEY and
+      #     the worker never joins. Install the declared keyring before any apt
+      #     call. The file is a keyring, not an armored key.
+      k8s_key_url=""
+      if [[ -n "$k8s_key_url" && ! -s /etc/apt/keyrings/kubernetes-apt-keyring.gpg ]]; then
+        install -d -m 0755 /etc/apt/keyrings
+        if curl -fsSL "$k8s_key_url" -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg; then
+          log "installed the Kubernetes apt keyring"
+        else
+          log "WARNING: could not fetch the Kubernetes apt keyring from ${k8s_key_url}"
+          rm -f /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+        fi
+      fi
       # 0b. Parity with the Terraform baseline: unattended-upgrades must not
       #     compete for the dpkg lock while the node is being prepared, and
       #     Pro/ESM hooks must not inject repositories the cluster image never
@@ -469,6 +784,7 @@ write_files:
 
       K8S_MINOR="v1.35"
       K8S_VERSION="1.35.9-1.1"
+      CRI_TOOLS_VERSION="1.35.0-1.1"
       if [[ -z "$K8S_MINOR" ]]; then
         log "bootstrap.k8sMinorRepo is empty; cannot configure the Kubernetes apt repository"
         exit 1
@@ -481,34 +797,159 @@ write_files:
       # 2. Kernel modules and sysctls (config files are written above).
       modprobe overlay
       modprobe br_netfilter
+      modprobe nf_conntrack || log "modprobe nf_conntrack failed; continuing"
       sysctl --system
+      # sysctl skips a parameter whose module is not loaded: the guest looks
+      # configured and the value never took effect (nf_conntrack_max is the
+      # classic one - the module arrives with the first pod, long after this
+      # script ran). Say so instead of leaving it invisible.
+      for key in net.core.rmem_max net.netfilter.nf_conntrack_max; do
+        if ! sysctl -n "$key" >/dev/null 2>&1; then
+          log "WARNING: sysctl ${key} is not a live parameter after sysctl --system; if it belongs to a module, list the module in bootstrap.kernelModules"
+        fi
+      done
 
-      # 3. containerd.
-      if ! command -v containerd >/dev/null 2>&1; then
+      # 2b. The Terraform baseline unloads Ubuntu's apparmor profile for runc:
+      #     on kernels where it denies a mount, a pod fails at start with no
+      #     useful message. Guarded, because a generic image may ship no
+      #     apparmor at all and that is not an error.
+      if command -v apparmor_parser >/dev/null 2>&1 && [[ -f /etc/apparmor.d/runc ]]; then
+        mkdir -p /etc/apparmor.d/disable
+        ln -sf /etc/apparmor.d/runc /etc/apparmor.d/disable/runc
+        apparmor_parser -R /etc/apparmor.d/runc 2>/dev/null || true
+        log "runc apparmor profile disabled"
+      fi
+
+      # 3. containerd. The version is part of the declaration: when the image
+      #     carries a different one, converge to the version the Terraform
+      #     workers run instead of silently keeping the image's runtime.
+      #     cloud-guest-utils stays because growpart comes from it and cloud-init
+      #     grows the root disk with it; conntrack and socat are not installed:
+      #     nothing on the node calls them (connection tracking is the kernel
+      #     module behind kube-proxy's ipvs mode), and the Terraform workers
+      #     never had them, so the two package sets now match.
+      ctrd_want=""
+      ctrd_have=$(dpkg-query -W -f='${Version}' containerd 2>/dev/null || true)
+      ctrd_replaced=0
+      if ! command -v containerd >/dev/null 2>&1 || { [[ -n "$ctrd_want" ]] && [[ "$ctrd_have" != "$ctrd_want" ]]; }; then
         apt-get update -y
-        DEBIAN_FRONTEND=noninteractive apt-get install -y containerd conntrack socat cloud-guest-utils
+        if [[ -n "$ctrd_want" ]]; then
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "containerd=${ctrd_want}" cloud-guest-utils
+          apt-mark hold containerd
+          ctrd_replaced=1
+        else
+          DEBIAN_FRONTEND=noninteractive apt-get install -y containerd cloud-guest-utils
+        fi
+      fi
+      if [[ "$ctrd_replaced" == "1" ]]; then
+        # The image's config belongs to the image's runtime. A downgrade to the
+        # cluster's pinned version must not keep a 2.x layout a 1.x binary
+        # cannot parse.
+        containerd config default > /etc/containerd/config.toml
+        log "regenerated the containerd config for the installed version"
       fi
       mkdir -p /etc/containerd
+      # A generic image ships no containerd config at all (the package does not
+      # own the path) and the built-in defaults use SystemdCgroup=false, which
+      # the systemd cgroup driver kubelet runs cannot work with. Generate the
+      # base from the installed binary so it matches the version, then write
+      # this installation's values into a drop-in.
+      if [[ ! -f /etc/containerd/config.toml ]]; then
+        containerd config default > /etc/containerd/config.toml
+        log "generated /etc/containerd/config.toml from containerd config default"
+      fi
+      mkdir -p /etc/containerd/conf.d
+      if ! grep -q '/etc/containerd/conf.d/\*.toml' /etc/containerd/config.toml; then
+        if grep -q '^imports' /etc/containerd/config.toml; then
+          sed -i 's|^imports = .*|imports = ["/etc/containerd/conf.d/*.toml"]|' /etc/containerd/config.toml
+        else
+          sed -i '1i imports = ["/etc/containerd/conf.d/*.toml"]' /etc/containerd/config.toml
+        fi
+        log "enabled /etc/containerd/conf.d imports"
+      fi
+      # containerd 2.x renamed the CRI plugin: the runtime section is
+      # io.containerd.cri.v1.runtime and images (sandbox, registry) are
+      # io.containerd.cri.v1.images, while 1.x keeps both under
+      # io.containerd.grpc.v1.cri (a base file declaring version = 2, which
+      # containerd 2.x still accepts through its legacy mapping). A key in the
+      # wrong layout is ignored with a warning and SystemdCgroup silently stays
+      # false, so the layout is read from the base file, not assumed from the
+      # binary version.
+      runtime_plugin=io.containerd.grpc.v1.cri
+      images_plugin=io.containerd.grpc.v1.cri
+      sandbox_section="[plugins.\"io.containerd.grpc.v1.cri\"]"
+      sandbox_key=sandbox_image
+      if grep -qE '^[[:space:]]*version[[:space:]]*=[[:space:]]*3' /etc/containerd/config.toml ||
+        grep -q 'io.containerd.cri.v1.images' /etc/containerd/config.toml; then
+        runtime_plugin=io.containerd.cri.v1.runtime
+        images_plugin=io.containerd.cri.v1.images
+        sandbox_section="[plugins.\"io.containerd.cri.v1.images\".pinned_images]"
+        sandbox_key=sandbox
+      fi
+      {
+        # An imported drop-in replaces the runtimes.runc table instead of
+        # merging into it, so the runtime type must be repeated here. Without it
+        # containerd has a runtime with no type and every pod sandbox fails with
+        # "container.Runtime.Name must be set".
+        echo "[plugins.\"${runtime_plugin}\".containerd.runtimes.runc]"
+        echo '  runtime_type = "io.containerd.runc.v2"'
+        echo "[plugins.\"${runtime_plugin}\".containerd.runtimes.runc.options]"
+        echo '  SystemdCgroup = true'
+        echo "${sandbox_section}"
+        echo "  ${sandbox_key} = \"registry.example.com/pause:3.9\""
+        if [[ "$images_plugin" != "io.containerd.cri.v1.images" ]]; then
+          echo "[plugins.\"${images_plugin}\".registry.mirrors.\"docker.io\"]"
+          echo '  endpoint = ["http://mirror.example.com"]'
+        fi
+      } > /etc/containerd/conf.d/10-nodescale.toml
+      log "wrote the containerd drop-in for ${runtime_plugin}"
       systemctl enable containerd
       systemctl restart containerd
+      if command -v containerd >/dev/null 2>&1; then
+        if ! containerd config dump 2>/dev/null | grep -q 'SystemdCgroup = true'; then
+          log "WARNING: SystemdCgroup is not true in the effective containerd config"
+          log "WARNING: if this containerd is 2.x, its CRI keys are io.containerd.cri.v1.*; set bootstrap.containerd.configRef"
+        fi
+      fi
 
-      # 4. Kubernetes binaries, pinned when a version is configured.
-      if ! command -v kubeadm >/dev/null 2>&1; then
+      # 4. Kubernetes binaries, converged to the declared version (not only
+      #    installed when absent), from the site's apt mirror when one is named.
+      k8s_want="${K8S_VERSION}"
+      k8s_have=$(dpkg-query -W -f='${Version}' kubeadm 2>/dev/null || true)
+      if ! command -v kubeadm >/dev/null 2>&1 || { [[ -n "$k8s_want" ]] && [[ "$k8s_have" != "$k8s_want" ]]; }; then
         apt-get update -y
         DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gpg apt-transport-https
         install -d -m 0755 /etc/apt/keyrings
-        curl -fsSL "https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/Release.key" \
-          | gpg --batch --yes --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-        echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/ /" \
-          > /etc/apt/sources.list.d/kubernetes.list
+        k8s_apt_source=""
+        if [[ -n "$k8s_apt_source" ]]; then
+          echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] ${k8s_apt_source} /" \
+            > /etc/apt/sources.list.d/kubernetes.list
+        else
+          curl -fsSL "https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/Release.key" \
+            | gpg --batch --yes --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/${K8S_MINOR}/deb/ /" \
+            > /etc/apt/sources.list.d/kubernetes.list
+        fi
         apt-get update -y
-        if [[ -n "$K8S_VERSION" ]]; then
+        if [[ -n "$k8s_want" ]]; then
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            "kubelet=${K8S_VERSION}" "kubeadm=${K8S_VERSION}" "kubectl=${K8S_VERSION}"
+            "kubelet=${k8s_want}" "kubeadm=${k8s_want}" "kubectl=${k8s_want}"
         else
           DEBIAN_FRONTEND=noninteractive apt-get install -y kubelet kubeadm kubectl
         fi
         apt-mark hold kubelet kubeadm kubectl
+      fi
+      # cri-tools is what provides crictl. The Terraform baseline installs it
+      # from the release matrix, so converge it to the declared version instead
+      # of leaving the worker without the binary; a worker created when no
+      # version is declared still gets whatever the Kubernetes source carries.
+      cri_want="${CRI_TOOLS_VERSION}"
+      cri_have=$(dpkg-query -W -f='${Version}' cri-tools 2>/dev/null || true)
+      if [[ -n "$cri_want" && "$cri_have" != "$cri_want" ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+        apt-mark hold cri-tools
+      elif [[ -z "$cri_want" && -z "$cri_have" ]]; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y cri-tools
       fi
       systemctl enable kubelet
 
@@ -526,7 +967,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.4.1 hash=e46f7a26d589"
+      log "starting join render=0.9.2 hash=9c470fc74e5c"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then
@@ -670,14 +1111,54 @@ write_files:
       WantedBy=multi-user.target
 
 runcmd:
+  # /etc/hosts is not fully ours: the image's own line and the one the vCD
+  # customization engine adds both name this guest, and the engine builds its
+  # FQDN from the computer name plus a domain it reads off the template name -
+  # "Ubuntu-24.04-ENG-Server" has a dot, so the domain became "04-ENG-Server"
+  # and a controller-made worker carried
+  # "192.168.100.9 KION-WEB-DEV-wrk-03.04-ENG-Server KION-WEB-DEV-wrk-03".
+  # The Terraform baseline ends up with the node's name alone on the 127.0.1.1
+  # line and no per-address FQDN entry at all (its Ansible hosts template
+  # replaces the file), so both are collapsed here to "<ip> <node name>" and
+  # "127.0.1.1 <node name>", duplicates dropped. runs after cloud-init's
+  # hostname modules, which rewrite the localhost line themselves.
+  - |
+    awk -v ip="192.0.2.10" -v n="pool-wrk-01" '
+      $1 == ip { if (!ipdone) { print ip " " n; ipdone=1 } ; next }
+      /^127\.0\.1\.1[ \t]/ { if (!lhdone) { print "127.0.1.1 " n; lhdone=1 } ; next }
+      { print }
+      END {
+        if (!ipdone) print ip " " n
+        if (!lhdone) print "127.0.1.1 " n
+      }
+    ' /etc/hosts > /etc/hosts.nodescale
+    cat /etc/hosts.nodescale > /etc/hosts
+    rm -f /etc/hosts.nodescale
+  # Trust the pool's CA bundle before anything reaches the network: apt, the
+  # Kubernetes repository and the container registry all use it.
+  - update-ca-certificates
+  - systemctl restart systemd-resolved || true
+  # bootstrap.ntpServers: the Terraform baseline sets the same sources per
+  # cluster. The block is marked so a re-run replaces it instead of appending.
+  - |
+    if [ -f /etc/chrony/chrony.conf ]; then
+      sed -i '/^# BEGIN nodescale ntp$/,/^# END nodescale ntp$/d' /etc/chrony/chrony.conf
+      {
+        echo '# BEGIN nodescale ntp'
+        echo 'server ntp1.example.com iburst'
+        echo 'server ntp2.example.com iburst'
+        echo '# END nodescale ntp'
+      } >> /etc/chrony/chrony.conf
+      systemctl restart chrony 2>/dev/null || true
+    fi
   - systemctl daemon-reload
-  - systemctl enable vcd-grow-disks.service
-  - systemctl enable vcd-ensure-layout.service
-  - systemctl start --no-block vcd-ensure-layout.service
-  - systemctl enable --now --no-block k8s-node-prereqs.service
-  # --now, not just enable: on the first boot of a worker the prerequisites
-  # have just finished and the node should join in this boot, not the next one.
-  - systemctl enable --now --no-block k8s-node-join.service
+  - systemctl enable vcd-grow-disks.service vcd-ensure-layout.service
+  - systemctl enable k8s-node-prereqs.service k8s-node-join.service
+  # Prepare the data disks and reboot once, exactly like vCD after the
+  # post-customization phase. The reboot is what makes /var and /var/lib mount
+  # from fstab; on the next boot the enabled units install the packages and
+  # join. A failed preparation does not reboot, so the VM stays inspectable.
+  - /usr/local/sbin/prepare-data-disks.sh && /sbin/reboot
   # The sshd drop-in above is read at start, and the image's socket unit may be
   # the one that answers: restart all three the way the Terraform baseline does.
   - systemctl restart ssh ssh.socket ssh.service || true

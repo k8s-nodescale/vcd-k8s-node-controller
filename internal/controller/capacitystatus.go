@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	infrav1 "github.com/k8s-nodescale/vcd-k8s-node-controller/api/v1alpha1"
+	"github.com/k8s-nodescale/vcd-k8s-node-controller/internal/cloud"
 )
 
 // capacityStatusTTL is how long a snapshot may stand before it is retaken even
@@ -22,6 +23,16 @@ import (
 // caught eventually - but not on every pass, because a Capacity() call is a vCD
 // round trip.
 const capacityStatusTTL = 10 * time.Minute
+
+// The two extra reads after the worker count changed. A platform books a
+// deleted or created VM with a delay, so the snapshot taken in the same pass
+// often still describes the previous size - and the page would show that stale
+// FITS for the whole TTL. One read a minute after the change and one three
+// minutes after it catch the platform up without polling the vDC.
+const (
+	capacitySettleFirst = 60 * time.Second
+	capacitySettleLast  = 3 * time.Minute
+)
 
 // podsPerNode is what a kubelet is configured for by default and what the pod
 // network has to be able to address: node count times this is the floor a pod
@@ -42,22 +53,66 @@ func (r *WorkerPoolReconciler) refreshCapacityStatus(ctx context.Context, pool *
 		return
 	}
 	cur := pool.Status.Capacity
+	now := time.Now()
+	// changed means this pass itself moved the worker count, which is exactly
+	// when the platform's used figure cannot be trusted yet.
+	changed := cur == nil || cur.ObservedReplicas != pool.Status.ObservedReplicas
 	if cur != nil &&
-		cur.ObservedReplicas == pool.Status.ObservedReplicas &&
-		time.Since(cur.At.Time) < capacityStatusTTL {
+		!changed &&
+		!settleDue(cur, now) &&
+		time.Since(cur.At.Time) < capacityStatusTTL &&
+		!refreshRequested(pool, cur) {
 		return
 	}
 
 	snap := &infrav1.CapacityStatus{ObservedReplicas: pool.Status.ObservedReplicas}
+	switch {
+	case cur == nil:
+		// The first snapshot has nothing to settle: no scale step preceded it.
+	case changed:
+		snap.ObservedChangedAt = &metav1.Time{Time: now}
+	default:
+		// Carry the mark of the scale step this snapshot belongs to, so the
+		// settle reads stay on its schedule.
+		snap.ObservedChangedAt = cur.ObservedChangedAt
+	}
 
 	prov, err := r.platform(pool)
 	if err == nil {
 		if capacity, cerr := prov.Capacity(ctx); cerr == nil {
-			snap.Model = capacity.Model
+			snap.CapacityModel = capacity.Model.String()
+			snap.AllocationModel = capacity.AllocationModel
+			snap.Datacenter = capacity.Datacenter
+			snap.Cluster = capacity.Cluster
+			// The assumption the pre-flight is applying, published so the page
+			// explains the same arithmetic instead of guessing it. Only a
+			// physical platform has one: dividing a quota would admit a request
+			// the platform then refuses, so a quota publishes neither number.
+			if capacity.Model == cloud.CapacityPhysical {
+				snap.CPUPerCore = int32(cpuPerCore(pool, capacity))
+				// What our own workers draw, so the page can separate us from
+				// the neighbours. A quota needs no split - it is already only
+				// this pool's - and the read is skipped there.
+				if vms, lerr := prov.ListWorkerVMs(ctx, nil); lerr == nil {
+					snap.OurCPUMHz, snap.OurMemoryMB = poolMeasured(ownedWorkerVMs(pool, vms))
+				}
+			}
+			snap.CPUMHzPerCore = cpuMHzPerCore(pool, capacity)
 			snap.CPUMHz = capacity.CPU.Used
 			snap.CPULimitMHz = capacity.CPU.Limit
 			snap.MemoryMB = capacity.MemoryMB.Used
 			snap.MemoryLimitMB = capacity.MemoryMB.Limit
+			// The inventory is published as the platform reported it: the page
+			// shows what the cluster offers next to the one datastore the bar
+			// can carry, and computes the shares itself.
+			for _, d := range capacity.Datastores {
+				snap.Datastores = append(snap.Datastores, infrav1.DatastoreCapacity{
+					Name:       d.Name,
+					Default:    d.Default,
+					CapacityMB: d.LimitMB,
+					UsedMB:     d.UsedMB,
+				})
+			}
 			// One profile, never a sum: profiles have their own limits, and
 			// adding them describes a quota that does not exist. The default
 			// is the one a clone lands on.
@@ -266,4 +321,36 @@ func (r *WorkerPoolReconciler) calicoBudget(ctx context.Context, out *podBudget)
 		}
 	}
 	return true
+}
+
+// settleDue reports whether a snapshot taken right after a scale step is due
+// for one of its two follow-up reads. The marks are absolute times from the
+// change, so a read already taken after a mark is not repeated for it: the
+// second read happens only at its own mark, and after the last one the normal
+// TTL applies again.
+func settleDue(cur *infrav1.CapacityStatus, now time.Time) bool {
+	if cur == nil || cur.ObservedChangedAt == nil {
+		return false
+	}
+	since := now.Sub(cur.ObservedChangedAt.Time)
+	if since >= capacitySettleFirst && cur.At.Time.Before(cur.ObservedChangedAt.Add(capacitySettleFirst)) {
+		return true
+	}
+	return since >= capacitySettleLast && cur.At.Time.Before(cur.ObservedChangedAt.Add(capacitySettleLast))
+}
+
+// refreshRequested reports whether an operator asked for a fresh snapshot since
+// the last one. The page writes infrav1.CapacityRefreshAnnotation and the
+// controller honours it once, which is what makes "update now" possible without
+// shortening the TTL for everybody.
+func refreshRequested(pool *infrav1.K8sWorkerPool, cur *infrav1.CapacityStatus) bool {
+	raw := pool.Annotations[infrav1.CapacityRefreshAnnotation]
+	if raw == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return false
+	}
+	return cur == nil || at.After(cur.At.Time)
 }

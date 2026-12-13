@@ -62,9 +62,9 @@ type VCDPlacement struct {
 	CatalogOrg string
 }
 
-// VSpherePlacement names the vSphere objects one pool lives in. It is declared
-// so the stub has a shape to fill in; the vSphere implementation is not
-// written yet.
+// VSpherePlacement names the vSphere objects one pool lives in. The cluster is
+// the unit of capacity: the hosts of other clusters are not candidates, so a
+// pool cannot be placed on a host that has room but belongs elsewhere.
 type VSpherePlacement struct {
 	Datacenter   string
 	Cluster      string
@@ -72,6 +72,20 @@ type VSpherePlacement struct {
 	Datastore    string
 	Network      string
 	Folder       string
+
+	// Host pins every worker of the pool to one ESXi host of Cluster. Empty
+	// means vCenter places each clone within the cluster. Some environments
+	// publish the worker port group on a single host's switch, so there the
+	// host is part of placement exactly like the cluster and the datastore:
+	// it is named by the pool, never by the process environment.
+	Host string
+
+	// Guest network: the subnet prefix comes from the pool ipPlan.cidr, so
+	// only the gateway, the interface name and the resolvers live here.
+	NICName    string
+	Gateway    string
+	DNSServers []string
+	PrefixLen  int
 }
 
 // DiskSpec describes an internal disk to attach to a worker VM.
@@ -95,7 +109,8 @@ type ResourceCapacity struct {
 	Used int64
 }
 
-// StorageProfileCapacity is one storage profile of the vDC.
+// StorageProfileCapacity is one storage profile of the vDC, or one datastore
+// when the platform has no profiles.
 type StorageProfileCapacity struct {
 	Name    string
 	Default bool
@@ -103,25 +118,74 @@ type StorageProfileCapacity struct {
 	UsedMB  int64
 }
 
+// CapacityModel is the question a capacity answer answers.
+//
+// The two platforms ask different ones, and the difference is not cosmetic: an
+// overcommit assumption and an entitlement split only mean something for real
+// hardware, and a quota must never be divided. Encoding that in one bool let a
+// provider be "measured but not per-VM", a state neither platform means and the
+// status could not even publish.
+type CapacityModel string
+
+const (
+	// CapacityQuota is a ceiling the platform enforces by allocating. A VM
+	// counts against it the moment it is created, the next create is refused
+	// when the numbers are spent, and the scope (a vDC) is the whole pool of
+	// resources - there is no neighbour whose load could be separated from
+	// this pool's, because the quota is already only this pool's.
+	CapacityQuota CapacityModel = "quota"
+	// CapacityPhysical is real hardware: the cores and memory of the hosts a
+	// pool may use, with usage measured on the hosts and per-VM usage
+	// readable. It is the only model where overcommitting a core means
+	// anything, and the only one where a worker's own measured draw has to be
+	// separated from its neighbours' before its entitlement is charged on top:
+	// the hosts measure everyone, and the pool pays for its whole shape.
+	CapacityPhysical CapacityModel = "physical"
+)
+
+// String keeps logs and status legible without a conversion at each call site.
+func (m CapacityModel) String() string { return string(m) }
+
 // PlatformCapacity is what the platform still has free for another worker.
 //
 // It is what the platform itself rates a new VM against, so a caller can refuse a create
 // that cannot fit instead of letting it fail halfway through a clone.
 type PlatformCapacity struct {
-	// Model is the platform's own name for its allocation model, e.g. vCD's
-	// AllocationPool or PayAsYouGo. It is informational: a zero Limit already
+	// Model is the question the numbers below answer. Empty means the provider
+	// does not say, which the pre-flight reads the cautious way: charge this
+	// pass's own admissions and nothing else.
+	Model CapacityModel
+	// AllocationModel is the platform's own name for how it allocates, e.g.
+	// vCD's AllocationPool or PayAsYouGo. Informational: a zero Limit already
 	// means "no cap".
-	Model string
+	AllocationModel string
 	// CPUMHzPerCore is the speed the vDC rates one vCPU at, as configured on
 	// the vDC. Zero means it was not readable for this account.
 	CPUMHzPerCore int64
-	CPU           ResourceCapacity // MHz
-	MemoryMB      ResourceCapacity // MB
-	Storage       []StorageProfileCapacity
+	// Datacenter and Cluster name the platform object the numbers are scoped
+	// to, when the platform has one. vSphere's unit is the compute cluster: a
+	// datacenter-wide total would advertise room no pool can reach. Both are
+	// empty on vCD, where the vDC is the whole scope.
+	Datacenter string
+	Cluster    string
+	CPU        ResourceCapacity // MHz
+	MemoryMB   ResourceCapacity // MB
+	Storage    []StorageProfileCapacity
+	// Datastores are the datastores the scope makes available to a clone,
+	// one entry per datastore, the pool's own marked Default. It is the list
+	// behind the storage bar: the bar shows the datastore a worker is written
+	// to, this shows what else the cluster offers. Empty where the platform
+	// has no such inventory (vCD profiles already are the inventory).
+	Datastores []StorageProfileCapacity
 }
 
 // CapacityRequest is the capacity one worker would add.
 type CapacityRequest struct {
+	// Workers is how many workers the request covers. The quantities below are
+	// the total for all of them, so a shortfall can be reported as "4 workers x
+	// 6 vCPU" instead of "24 vCPU", which reads like one very large worker.
+	// Zero means one.
+	Workers  int32
 	CPUs     int32
 	MemoryMB int32
 	// StorageMB is the disk capacity per storage profile name. The empty name
@@ -142,14 +206,26 @@ func (c PlatformCapacity) Fits(req CapacityRequest, mhzPerCore int64) (bool, []s
 	if mhzPerCore > 0 && c.CPU.Limit > 0 {
 		need := int64(req.CPUs) * mhzPerCore
 		if free := c.CPU.Limit - c.CPU.Used; need > free {
-			short = append(short, fmt.Sprintf("CPU: %d vCPU at %d MHz need %d MHz, %d MHz free",
-				req.CPUs, mhzPerCore, need, max(free, 0)))
+			per := req.CPUs
+			if req.Workers > 1 {
+				per = req.CPUs / req.Workers
+				short = append(short, fmt.Sprintf("CPU: %d workers x %d vCPU = %d vCPU at %d MHz need %d MHz, %d MHz free",
+					req.Workers, per, req.CPUs, mhzPerCore, need, max(free, 0)))
+			} else {
+				short = append(short, fmt.Sprintf("CPU: %d vCPU at %d MHz need %d MHz, %d MHz free",
+					per, mhzPerCore, need, max(free, 0)))
+			}
 		}
 	}
 	if c.MemoryMB.Limit > 0 {
 		need := int64(req.MemoryMB)
 		if free := c.MemoryMB.Limit - c.MemoryMB.Used; need > free {
-			short = append(short, fmt.Sprintf("memory: need %d MB, %d MB free", need, max(free, 0)))
+			if req.Workers > 1 {
+				short = append(short, fmt.Sprintf("memory: %d workers x %d MB need %d MB, %d MB free",
+					req.Workers, req.MemoryMB/req.Workers, need, max(free, 0)))
+			} else {
+				short = append(short, fmt.Sprintf("memory: need %d MB, %d MB free", need, max(free, 0)))
+			}
 		}
 	}
 	names := make([]string, 0, len(req.StorageMB))
@@ -205,8 +281,17 @@ type VM struct {
 	PoweredOn bool
 	CPU       int32
 	MemoryMB  int32
+	// CoresPerSocket is the vSphere CPU topology, as the platform reports it.
+	// vCD does not manage it and leaves it zero.
+	CoresPerSocket int32
 	// DiskGB is the total capacity of all disks on the VM.
 	DiskGB int32
+	// UsedCPUMHz and UsedMemoryMB are what the platform measures this VM
+	// consuming right now. Set by a physical platform (PlatformCapacity.Model ==
+	// CapacityPhysical), which is the only model where the pool's own draw has
+	// to be separated from its neighbours'; zero elsewhere.
+	UsedCPUMHz   int64
+	UsedMemoryMB int64
 	// OSDiskGB is the system disk (bus 0/unit 0) alone, which is what
 	// spec.flavor.osDiskGB describes.
 	OSDiskGB int32
@@ -236,6 +321,9 @@ type CreateVMSpec struct {
 	Template string
 	CPUs     int32
 	MemoryMB int32
+	// CoresPerSocket is the vSphere CPU topology (0 keeps the platform
+	// default). vCD ignores it.
+	CoresPerSocket int32
 
 	// OSDiskGB grows the cloned template's system disk (bus 0/unit 0) before
 	// the first power-on. Zero keeps the template size.

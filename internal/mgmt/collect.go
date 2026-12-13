@@ -11,9 +11,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	infrav1 "github.com/k8s-nodescale/vcd-k8s-node-controller/api/v1alpha1"
+	"github.com/k8s-nodescale/vcd-k8s-node-controller/internal/ipam"
 )
 
 type Collector struct {
@@ -192,8 +194,9 @@ func diskProgress(p *infrav1.K8sWorkerPool, unit int32, want int32) *DiskProgres
 	return &DiskProgress{From: from, Done: done, Total: total}
 }
 
-// ipWindow describes the part of the CIDR this pool may hand out: wNodeOffset
-// for nodeCount addresses. The broadcast address is never in it.
+// ipWindow describes the part of the CIDR this pool may hand out:
+// vmIPOffset+wNodeOffset for nodeCount addresses. The broadcast address is never
+// in it.
 func ipWindow(plan infrav1.IPPlan) (from, to string, size int32, declared bool) {
 	prefix, err := netip.ParsePrefix(plan.CIDR)
 	if err != nil || !prefix.Addr().Is4() {
@@ -201,7 +204,7 @@ func ipWindow(plan infrav1.IPPlan) (from, to string, size int32, declared bool) 
 	}
 	prefix = prefix.Masked()
 	total := int64(1) << uint(32-prefix.Bits())
-	start := int64(plan.WNodeOffset)
+	start := int64(ipam.Shift(plan.WNodeOffset, plan.VMIPOffset))
 	if start < 0 {
 		start = 0
 	}
@@ -258,7 +261,7 @@ func buildAddressSpaces(pools []infrav1.K8sWorkerPool) map[string]addressSpace {
 		}
 		prefix = prefix.Masked()
 		total := int64(1) << uint(32-prefix.Bits())
-		start := int64(plan.WNodeOffset)
+		start := int64(ipam.Shift(plan.WNodeOffset, plan.VMIPOffset))
 		if start < 0 {
 			start = 0
 		}
@@ -302,6 +305,12 @@ func buildAddressSpaces(pools []infrav1.K8sWorkerPool) map[string]addressSpace {
 		}
 		sp := addressSpace{}
 		for _, g := range gaps {
+			// One spare address is an address, not a range: "a - a" reads like
+			// a typo and hides that the gap is a single host.
+			if g[0] == g[1] {
+				sp.free = append(sp.free, addr(g[0]))
+				continue
+			}
 			sp.free = append(sp.free, addr(g[0])+" - "+addr(g[1]))
 		}
 		// The first gap that holds a default-sized pool, otherwise the largest
@@ -340,14 +349,16 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 		Observed:        p.Status.ObservedReplicas,
 		Ready:           readyCount(p.Status.Nodes),
 		Phase:           p.Status.Rollout.Phase,
+		Activity:        activity(p),
 		MinReplicas:     p.Spec.ScaleDown.MinReplicas,
 		AllowLastWorker: p.Spec.ScaleDown.AllowLastWorker,
 		DeleteWorkers:   append([]string(nil), p.Spec.ScaleDown.DeleteWorkers...),
 		Flavor: Flavor{
-			CPUs:     p.Spec.Flavor.CPUs,
-			MemoryMB: p.Spec.Flavor.MemoryMB,
-			OSDiskGB: p.Spec.Flavor.OSDiskGB,
-			Template: p.Spec.Flavor.Template,
+			CPUs:           p.Spec.Flavor.CPUs,
+			MemoryMB:       p.Spec.Flavor.MemoryMB,
+			OSDiskGB:       p.Spec.Flavor.OSDiskGB,
+			CoresPerSocket: p.Spec.Flavor.CoresPerSocket,
+			Template:       p.Spec.Flavor.Template,
 		},
 		Nodes: []Node{},
 	}
@@ -357,7 +368,26 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 			break
 		}
 	}
+	view.Profile = p.Spec.ProfileRef
+	if p.Spec.ProfileRef != "" {
+		var prof infrav1.K8sWorkerProfile
+		if err := c.Client.Get(ctx, types.NamespacedName{Name: p.Spec.ProfileRef}, &prof); err == nil {
+			view.ProfileK8s = prof.Spec.K8sVersion
+			if prof.Spec.Containerd != nil {
+				view.ProfileContainerd = prof.Spec.Containerd.Version
+				view.ProfilePause = prof.Spec.Containerd.SandboxImage
+			}
+		}
+	}
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == profileDriftCondition && cond.Status == "True" {
+			view.ProfileDrift = true
+			break
+		}
+	}
+	view.AllowProfileReconcile = p.Spec.ProfileReconcile.Allow
 	view.Busy = busyReason(p)
+	view.Preflight = p.Spec.Capacity.Preflight == nil || *p.Spec.Capacity.Preflight
 
 	from, to, size, declared := ipWindow(p.Spec.IPPlan)
 	view.IPNetwork = p.Spec.IPPlan.CIDR
@@ -369,7 +399,10 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 
 	if cap := p.Status.Capacity; cap != nil {
 		view.Capacity = &Capacity{
-			Model:             cap.Model,
+			CapacityModel:     cap.CapacityModel,
+			AllocationModel:   cap.AllocationModel,
+			Datacenter:        cap.Datacenter,
+			Cluster:           cap.Cluster,
 			CPUMHz:            cap.CPUMHz,
 			CPULimitMHz:       cap.CPULimitMHz,
 			MemoryMB:          cap.MemoryMB,
@@ -387,9 +420,25 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 			PodUsablePerBlock: cap.PodUsablePerBlock,
 			PodMaxPerNode:     cap.PodMaxPerNode,
 			At:                cap.At.UTC().Format(time.RFC3339),
-			CPU:               shareOf(cap.CPUMHz, cap.CPULimitMHz),
-			Memory:            shareOf(cap.MemoryMB, cap.MemoryLimitMB),
-			Storage:           shareOf(cap.StorageMB, cap.StorageLimitMB),
+
+			OurCPUMHz:     cap.OurCPUMHz,
+			OurMemoryMB:   cap.OurMemoryMB,
+			CPUPerCore:    perCoreFor(p, cap),
+			CPUMHzPerCore: cap.CPUMHzPerCore,
+
+			Fit:     poolFit(p),
+			CPU:     shareOf(cap.CPUMHz, cap.CPULimitMHz),
+			Memory:  shareOf(cap.MemoryMB, cap.MemoryLimitMB),
+			Storage: shareOf(cap.StorageMB, cap.StorageLimitMB),
+		}
+		for _, d := range cap.Datastores {
+			view.Capacity.Datastores = append(view.Capacity.Datastores, Datastore{
+				Name:       d.Name,
+				Default:    d.Default,
+				CapacityMB: d.CapacityMB,
+				UsedMB:     d.UsedMB,
+				Share:      shareOf(d.UsedMB, d.CapacityMB),
+			})
 		}
 	}
 
@@ -409,12 +458,14 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 	for i := range p.Status.Nodes {
 		n := &p.Status.Nodes[i]
 		row := Node{
-			Name:       n.Name,
-			NodeName:   n.NodeName,
-			Phase:      string(n.Phase),
-			IP:         n.IP,
-			ProviderID: n.ProviderID,
-			Deleting:   removing[n.Name],
+			Name:            n.Name,
+			NodeName:        n.NodeName,
+			Phase:           string(n.Phase),
+			IP:              n.IP,
+			ProviderID:      n.ProviderID,
+			Deleting:        removing[n.Name],
+			Profile:         n.Profile,
+			ProfileMismatch: p.Spec.ProfileRef != "" && n.Profile != p.Spec.ProfileRef,
 		}
 		kn := byNode[strings.ToLower(nodeKey(n))]
 		if kn != nil {
@@ -462,9 +513,56 @@ func (c *Collector) poolView(ctx context.Context, p *infrav1.K8sWorkerPool, byNo
 		row.Limits.CPU = NewShare(row.Limits.Millicores, row.Allocatable.Millicores)
 		row.Limits.Memory = NewShare(row.Limits.MemoryMB, row.Allocatable.MemoryMB)
 		row.Real, row.RealSource, row.Disks = c.realUsage(ctx, kn, row.Allocatable, exporters, real)
+		row.Disks = declaredDisks(p, statusNode(p, row.NodeName), row.Disks)
 		view.Nodes = append(view.Nodes, row)
 	}
 	return view
+}
+
+// statusNode finds the pool's record for a Kubernetes node name.
+func statusNode(pool *infrav1.K8sWorkerPool, nodeName string) *infrav1.WorkerNodeStatus {
+	if nodeName == "" {
+		return nil
+	}
+	for i := range pool.Status.Nodes {
+		if pool.Status.Nodes[i].NodeName == nodeName || pool.Status.Nodes[i].Name == nodeName {
+			return &pool.Status.Nodes[i]
+		}
+	}
+	return nil
+}
+
+// declaredDisks fills in the size every worker disk is declared to have, for the
+// columns no exporter answered. Those numbers belong to the controller: they
+// come from the worker's own status.flavor, which the resize path updates, so a
+// size is always known even where no exporter runs. A nil Percent keeps saying
+// "no utilisation data" - it must never read as "zero used".
+func declaredDisks(pool *infrav1.K8sWorkerPool, n *infrav1.WorkerNodeStatus, disks []Disk) []Disk {
+	if n == nil || n.Flavor == nil || len(disks) == 0 {
+		return disks
+	}
+	mounts := make(map[int32]string, len(pool.Spec.Flavor.Disks))
+	for _, d := range pool.Spec.Flavor.Disks {
+		mounts[d.UnitNumber] = d.Mount
+	}
+	sizes := make(map[string]float64, 3)
+	if n.Flavor.OSDiskGB > 0 {
+		sizes["/"] = float64(n.Flavor.OSDiskGB)
+	}
+	for _, d := range n.Flavor.Disks {
+		if m := mounts[d.UnitNumber]; m != "" && d.SizeGB > 0 {
+			sizes[m] = float64(d.SizeGB)
+		}
+	}
+	for i := range disks {
+		if disks[i].SizeGB > 0 {
+			continue
+		}
+		if size, ok := sizes[disks[i].Mount]; ok {
+			disks[i].SizeGB = size
+		}
+	}
+	return disks
 }
 
 // shareOf is NewShare that returns a pointer, for the capacity view where a

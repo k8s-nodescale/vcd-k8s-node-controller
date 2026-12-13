@@ -55,6 +55,10 @@ const (
 	// destroy data somebody deliberately put there: a disk grown by hand in vCD
 	// must be reconciled by raising the spec, never by a silent recreate.
 	flavorDiskShrink
+	// flavorTopology means the worker runs with a different cores-per-socket
+	// split than the spec. The count of vCPUs is the same; the machine shape
+	// is not, and a vSphere VM reaches it by being replaced.
+	flavorTopology
 )
 
 // String names the difference the way status and events report it.
@@ -70,6 +74,8 @@ func (d flavorDelta) String() string {
 		return "template"
 	case flavorDiskShrink:
 		return "disk-shrink"
+	case flavorTopology:
+		return "topology"
 	default:
 		return "equal"
 	}
@@ -80,7 +86,7 @@ func (d flavorDelta) String() string {
 // image is a different machine: all three mean delete and create again instead
 // of power off and resize.
 func (d flavorDelta) needsRecreate() bool {
-	return d == flavorShrink || d == flavorMixed || d == flavorTemplate
+	return d == flavorShrink || d == flavorMixed || d == flavorTemplate || d == flavorTopology
 }
 
 // guarded reports a difference the controller refuses to apply by itself. A
@@ -100,6 +106,8 @@ func recreateReason(d flavorDelta) string {
 		return "spec.flavor grows one dimension and shrinks another"
 	case flavorTemplate:
 		return "spec.flavor.template names another image"
+	case flavorTopology:
+		return "spec.flavor.coresPerSocket differs from the worker's CPU topology"
 	}
 	return "spec.flavor needs a new VM"
 }
@@ -164,6 +172,9 @@ func compareFlavor(have, want *infrav1.FlavorStatus) flavorDelta {
 			shrink = true
 		}
 	}
+	if have.CoresPerSocket > 0 && want.CoresPerSocket > 0 && have.CoresPerSocket != want.CoresPerSocket {
+		return flavorTopology
+	}
 	cmp(have.CPUs, want.CPUs)
 	cmp(have.MemoryMB, want.MemoryMB)
 
@@ -201,10 +212,11 @@ func resizeDisks(disks []infrav1.DiskStatus) []cloud.DiskSpec {
 // and remembered by another.
 func flavorOf(vm cloud.VM) *infrav1.FlavorStatus {
 	out := &infrav1.FlavorStatus{
-		CPUs:     vm.CPU,
-		MemoryMB: vm.MemoryMB,
-		OSDiskGB: vm.OSDiskGB,
-		Template: vm.Template,
+		CPUs:           vm.CPU,
+		MemoryMB:       vm.MemoryMB,
+		OSDiskGB:       vm.OSDiskGB,
+		Template:       vm.Template,
+		CoresPerSocket: vm.CoresPerSocket,
 	}
 	for _, d := range vm.DataDisks {
 		out.Disks = append(out.Disks, infrav1.DiskStatus{
@@ -373,9 +385,14 @@ func (r *WorkerPoolReconciler) reconcileRollout(ctx context.Context, pool *infra
 		deltas[i] = d
 	}
 
+	// condSet records that this pass wrote a Ready reason more specific than
+	// "a roll is running", so the end of the pass does not overwrite it.
+	condSet := false
+
 	if len(guarded) > 0 {
 		msg := diskGuardMessage(pool, guarded, target)
 		r.setCondition(pool, metav1.ConditionFalse, "DiskLargerThanSpec", msg)
+		condSet = true
 		r.eventf(pool, corev1.EventTypeWarning, "DiskLargerThanSpec", msg)
 		if len(pending) == 0 && inFlight == 0 {
 			if pool.Status.Rollout.Phase != infrav1.RolloutPhaseIdle && pool.Status.Rollout.Phase != "" {
@@ -393,6 +410,11 @@ func (r *WorkerPoolReconciler) reconcileRollout(ctx context.Context, pool *infra
 		if pool.Status.Rollout.Phase != "" && pool.Status.Rollout.Phase != infrav1.RolloutPhaseIdle {
 			pool.Status.Rollout = infrav1.RolloutStatus{Phase: infrav1.RolloutPhaseIdle}
 			r.eventf(pool, corev1.EventTypeNormal, "RolloutComplete", "every worker matches spec.flavor")
+			// The roll is over and this pass returns before the readiness
+			// evaluation, so it owns the condition: without this the pool
+			// would keep saying "rollout in progress" until the next pass.
+			status, reason, msg := evaluatePoolCondition(pool)
+			r.setCondition(pool, status, reason, msg)
 			return true, ctrl.Result{RequeueAfter: requeueConverged}, nil
 		}
 		return false, ctrl.Result{}, nil
@@ -576,9 +598,21 @@ func (r *WorkerPoolReconciler) reconcileRollout(ctx context.Context, pool *infra
 	if phase == infrav1.RolloutPhaseQueued {
 		msg := fmt.Sprintf("%d worker(s) still need the target shape; %s", len(pending), message)
 		r.setCondition(pool, metav1.ConditionFalse, "NoResourceAvailable", msg)
+		condSet = true
 		if wasPhase != infrav1.RolloutPhaseQueued {
 			r.eventf(pool, corev1.EventTypeWarning, "RolloutQueued", msg)
 		}
+	}
+
+	// The rollout owns the pass and returns before the readiness evaluation, so
+	// the condition has to be written here. Without it the pool kept the
+	// message from the pass before the roll - live on vSphere it read
+	// "Converged 3/3" for a whole replacement while status.rollout said
+	// Progressing (I-33). status.rollout is written above, so the evaluation
+	// below sees the roll and reports RollingOut.
+	if !condSet {
+		status, reason, msg := evaluatePoolCondition(pool)
+		r.setCondition(pool, status, reason, msg)
 	}
 	return true, ctrl.Result{RequeueAfter: requeueProgressing}, nil
 }
