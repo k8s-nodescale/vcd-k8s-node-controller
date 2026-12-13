@@ -168,9 +168,9 @@ type PlatformCapacity struct {
 	// empty on vCD, where the vDC is the whole scope.
 	Datacenter string
 	Cluster    string
-	CPU      ResourceCapacity // MHz
-	MemoryMB ResourceCapacity // MB
-	Storage  []StorageProfileCapacity
+	CPU        ResourceCapacity // MHz
+	MemoryMB   ResourceCapacity // MB
+	Storage    []StorageProfileCapacity
 	// Datastores are the datastores the scope makes available to a clone,
 	// one entry per datastore, the pool's own marked Default. It is the list
 	// behind the storage bar: the bar shows the datastore a worker is written

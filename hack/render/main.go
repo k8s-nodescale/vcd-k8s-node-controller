@@ -69,19 +69,19 @@ func main() {
 	must(err)
 
 	p := cloudinit.Params{
-		NodeName:         s.NodeName,
-		NodeIP:           s.NodeIP,
-		CIDRPrefix:       s.CIDRPrefix,
-		GatewayIP:        s.GatewayIP,
-		NICName:          s.NICName,
-		DNSServersJSON:   string(dns),
-		OSUser:           s.OSUser,
-		OSPasswordHash:   s.OSPasswordHash,
+		NodeName:          s.NodeName,
+		NodeIP:            s.NodeIP,
+		CIDRPrefix:        s.CIDRPrefix,
+		GatewayIP:         s.GatewayIP,
+		NICName:           s.NICName,
+		DNSServersJSON:    string(dns),
+		OSUser:            s.OSUser,
+		OSPasswordHash:    s.OSPasswordHash,
 		SSHAuthorizedKeys: cloudinit.SSHKeyLines(s.SSHAuthorizedKey, ""),
-		K8sVersion:       s.K8sVersion,
-		K8sMinorRepo:     s.K8sMinorRepo,
-		JoinEndpoint:     s.JoinEndpoint,
-		JoinCommand:      join,
+		K8sVersion:        s.K8sVersion,
+		K8sMinorRepo:      s.K8sMinorRepo,
+		JoinEndpoint:      s.JoinEndpoint,
+		JoinCommand:       join,
 	}
 	for _, d := range s.Disks {
 		p.Disks = append(p.Disks, cloudinit.DiskParam{
