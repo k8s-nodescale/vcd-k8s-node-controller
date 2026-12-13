@@ -29,30 +29,67 @@ for tool in pvcreate vgcreate lvcreate pvs vgs lvs mkfs blkid rsync blockdev mou
   fi
 done
 
-wait_for_device() {
-  local dev="$1" size_gb="$2" i bytes expected
+# A data disk is identified by the SCSI address the platform attached it at
+# (bus:unit), not by a kernel letter. /dev/sdb and /dev/sdc follow the order the
+# guest happened to enumerate its disks in, and that order is not stable across
+# clones: a controller-made worker came up with the 30G disk as sdb and the 10G
+# one as sdc, pvcreate was refused on the wrong disk and the worker never joined.
+# /dev/disk/by-path is built by udev from the address itself, so it always names
+# the disk the spec asked for. Sizes are checked here and, when the address does
+# not resolve at all (another controller layout), the one whole disk of the
+# expected size is used; two matching disks is an error, never a guess.
+dev_bytes() { blockdev --getsize64 "$1" 2>/dev/null || echo 0; }
+
+whole_disk_by_size() { # size_gb -> /dev/sdX
+  local size_gb="$1" expected bytes p hits=()
   expected=$((size_gb * 1024 * 1024 * 1024))
+  for p in /dev/sd*; do
+    [[ -b "$p" ]] || continue
+    # a partition table or any child means this is not a blank data disk
+    [[ -e "/sys/block/${p##*/}/${p##*/}1" ]] && continue
+    mountpoint -q "$p" 2>/dev/null && continue
+    bytes=$(dev_bytes "$p")
+    if (( bytes >= expected - 1073741824 && bytes <= expected + 1073741824 )); then
+      hits+=("$p")
+    fi
+  done
+  if (( ${#hits[@]} != 1 )); then
+    echo "about ${size_gb}G: expected one whole disk, found ${#hits[@]}${hits[*]:+: ${hits[*]}}" >&2
+    return 1
+  fi
+  printf '%s\n' "${hits[0]}"
+}
+
+resolve_device() { # bus unit size_gb -> /dev/disk/by-path/... or /dev/sdX
+  local bus="$1" unit="$2" size_gb="$3" i p
+  local expected=$((size_gb * 1024 * 1024 * 1024))
   for i in $(seq 1 60); do
-    if [[ -b "$dev" ]]; then
-      bytes=$(blockdev --getsize64 "$dev")
-      # Allow 1 GiB tolerance for controller/geometry rounding.
-      if (( bytes >= expected - 1073741824 && bytes <= expected + 1073741824 )); then
+    for p in /dev/disk/by-path/pci-*-scsi-"${bus}":*:"${unit}":0; do
+      [[ -b "$p" ]] || continue
+      if (( $(dev_bytes "$p") >= expected - 1073741824 )); then
+        printf '%s\n' "$p"
         return 0
       fi
-      log "device $dev has unexpected size $bytes (expected about $expected)"
-      return 1
+      echo "bus ${bus} unit ${unit} resolved to ${p}, which is not about ${size_gb}G; matching by size" >&2
+      break
+    done
+    if p=$(whole_disk_by_size "$size_gb"); then
+      echo "bus ${bus} unit ${unit} is not in by-path; using ${p} by size" >&2
+      printf '%s\n' "$p"
+      return 0
     fi
     sleep 2
   done
-  log "timed out waiting for $dev"
+  echo "timed out resolving the data disk at bus ${bus} unit ${unit} (${size_gb}G)" >&2
   return 1
 }
-
 prepare_disk() {
   local dev="$1" vg="$2" lv="$3" temp="$4" fs="$5" size_gb="$6"
   local lvdev existing_fs
 
-  wait_for_device "$dev" "$size_gb"
+  # Resolve the address to the kernel name once: pvs reports /dev/sdX whatever
+  # path was used, and the "already a physical volume" test compares against it.
+  dev=$(readlink -f "$dev")
 
   if pvs --noheadings -o pv_name "$dev" 2>/dev/null | grep -qw "$dev"; then
     log "$dev is already an LVM physical volume"
@@ -152,7 +189,8 @@ write_fstab() {
 }
 
 {{- range .Disks }}
-prepare_disk {{ printf "%q" .Device }} {{ printf "%q" .VG }} {{ printf "%q" .LV }} {{ printf "%q" .TempMount }} {{ printf "%q" .FSType }} {{ .SizeGB }}
+disk_dev=$(resolve_device {{ .Bus }} {{ .Unit }} {{ .SizeGB }}) || exit 1
+prepare_disk "$disk_dev" {{ printf "%q" .VG }} {{ printf "%q" .LV }} {{ printf "%q" .TempMount }} {{ printf "%q" .FSType }} {{ .SizeGB }}
 sync_data {{ printf "%q" .Mount }} {{ printf "%q" .TempMount }}{{ range .RsyncExcludes }} {{ printf "%q" . }}{{ end }}
 write_fstab {{ printf "%q" .Mount }} {{ printf "%q" .TempMount }} {{ printf "%q" .VG }} {{ printf "%q" .LV }} {{ printf "%q" .FSType }}
 {{- end }}

@@ -7,8 +7,9 @@ import (
 
 const (
 	// DefaultDataBusNumber is the SCSI controller used for data disks. The
-	// template OS disk lives on bus 0/unit 0 (usually /dev/sda), so data disks
-	// start on bus 1/unit 0 (usually /dev/sdb, /dev/sdc, ...).
+	// template OS disk lives on bus 0/unit 0, so data disks start on bus 1/unit
+	// 0. The guest identifies them by that address, not by /dev/sdX: the letters
+	// follow enumeration order and are not stable across clones.
 	DefaultDataBusNumber = 1
 
 	// maxSCSIUnit is the highest SCSI unit number supported by the vCD API.
@@ -36,8 +37,9 @@ type DiskPlacement struct {
 //   - Duplicate (bus, unit) pairs are rejected.
 //
 // The result is sorted by (bus, unit). That order is also the order used for
-// AddInternalDisk calls, so a single SCSI controller enumerates the data disks
-// as /dev/sdb, /dev/sdc, ... in the same order.
+// AddInternalDisk calls. The guest does not rely on it for naming: it resolves
+// /dev/disk/by-path from (bus, unit), because a kernel letter can point at the
+// other disk.
 func PlanDiskPlacements(specs []DiskSpec, occupied []DiskPlacement) ([]DiskPlacement, error) {
 	used := make(map[[2]int]bool, len(occupied)+len(specs))
 	owner := make(map[[2]int]int, len(occupied)+len(specs))

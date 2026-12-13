@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.9.1 hash=9d47d5ee8e88
+# render=0.9.2 hash=9c470fc74e5c
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -445,30 +445,67 @@ write_files:
         fi
       done
 
-      wait_for_device() {
-        local dev="$1" size_gb="$2" i bytes expected
+      # A data disk is identified by the SCSI address the platform attached it at
+      # (bus:unit), not by a kernel letter. /dev/sdb and /dev/sdc follow the order the
+      # guest happened to enumerate its disks in, and that order is not stable across
+      # clones: a controller-made worker came up with the 30G disk as sdb and the 10G
+      # one as sdc, pvcreate was refused on the wrong disk and the worker never joined.
+      # /dev/disk/by-path is built by udev from the address itself, so it always names
+      # the disk the spec asked for. Sizes are checked here and, when the address does
+      # not resolve at all (another controller layout), the one whole disk of the
+      # expected size is used; two matching disks is an error, never a guess.
+      dev_bytes() { blockdev --getsize64 "$1" 2>/dev/null || echo 0; }
+
+      whole_disk_by_size() { # size_gb -> /dev/sdX
+        local size_gb="$1" expected bytes p hits=()
         expected=$((size_gb * 1024 * 1024 * 1024))
+        for p in /dev/sd*; do
+          [[ -b "$p" ]] || continue
+          # a partition table or any child means this is not a blank data disk
+          [[ -e "/sys/block/${p##*/}/${p##*/}1" ]] && continue
+          mountpoint -q "$p" 2>/dev/null && continue
+          bytes=$(dev_bytes "$p")
+          if (( bytes >= expected - 1073741824 && bytes <= expected + 1073741824 )); then
+            hits+=("$p")
+          fi
+        done
+        if (( ${#hits[@]} != 1 )); then
+          echo "about ${size_gb}G: expected one whole disk, found ${#hits[@]}${hits[*]:+: ${hits[*]}}" >&2
+          return 1
+        fi
+        printf '%s\n' "${hits[0]}"
+      }
+
+      resolve_device() { # bus unit size_gb -> /dev/disk/by-path/... or /dev/sdX
+        local bus="$1" unit="$2" size_gb="$3" i p
+        local expected=$((size_gb * 1024 * 1024 * 1024))
         for i in $(seq 1 60); do
-          if [[ -b "$dev" ]]; then
-            bytes=$(blockdev --getsize64 "$dev")
-            # Allow 1 GiB tolerance for controller/geometry rounding.
-            if (( bytes >= expected - 1073741824 && bytes <= expected + 1073741824 )); then
+          for p in /dev/disk/by-path/pci-*-scsi-"${bus}":*:"${unit}":0; do
+            [[ -b "$p" ]] || continue
+            if (( $(dev_bytes "$p") >= expected - 1073741824 )); then
+              printf '%s\n' "$p"
               return 0
             fi
-            log "device $dev has unexpected size $bytes (expected about $expected)"
-            return 1
+            echo "bus ${bus} unit ${unit} resolved to ${p}, which is not about ${size_gb}G; matching by size" >&2
+            break
+          done
+          if p=$(whole_disk_by_size "$size_gb"); then
+            echo "bus ${bus} unit ${unit} is not in by-path; using ${p} by size" >&2
+            printf '%s\n' "$p"
+            return 0
           fi
           sleep 2
         done
-        log "timed out waiting for $dev"
+        echo "timed out resolving the data disk at bus ${bus} unit ${unit} (${size_gb}G)" >&2
         return 1
       }
-
       prepare_disk() {
         local dev="$1" vg="$2" lv="$3" temp="$4" fs="$5" size_gb="$6"
         local lvdev existing_fs
 
-        wait_for_device "$dev" "$size_gb"
+        # Resolve the address to the kernel name once: pvs reports /dev/sdX whatever
+        # path was used, and the "already a physical volume" test compares against it.
+        dev=$(readlink -f "$dev")
 
         if pvs --noheadings -o pv_name "$dev" 2>/dev/null | grep -qw "$dev"; then
           log "$dev is already an LVM physical volume"
@@ -566,10 +603,12 @@ write_files:
         echo "UUID=$uuid $final $fs defaults 0 2" >>/etc/fstab
         log "fstab entry: UUID=$uuid $final $fs"
       }
-      prepare_disk "/dev/sdb" "data1_vg" "data1_lv" "/data1" "ext4" 10
+      disk_dev=$(resolve_device 0 1 10) || exit 1
+      prepare_disk "$disk_dev" "data1_vg" "data1_lv" "/data1" "ext4" 10
       sync_data "/var" "/data1" "/lib"
       write_fstab "/var" "/data1" "data1_vg" "data1_lv" "ext4"
-      prepare_disk "/dev/sdc" "data2_vg" "data2_lv" "/data2" "ext4" 30
+      disk_dev=$(resolve_device 0 2 30) || exit 1
+      prepare_disk "$disk_dev" "data2_vg" "data2_lv" "/data2" "ext4" 30
       sync_data "/var/lib" "/data2"
       write_fstab "/var/lib" "/data2" "data2_vg" "data2_lv" "ext4"
 
@@ -651,7 +690,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.9.1 hash=9d47d5ee8e88"
+      log "starting prerequisites render=0.9.2 hash=9c470fc74e5c"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -928,7 +967,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.9.1 hash=9d47d5ee8e88"
+      log "starting join render=0.9.2 hash=9c470fc74e5c"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

@@ -1726,7 +1726,11 @@ func toCloudInitDisks(in []infrav1.DiskSpec) ([]cloudinit.DiskParam, error) {
 		}
 
 		out = append(out, cloudinit.DiskParam{
-			Device:        fmt.Sprintf("/dev/sd%c", 'b'+i),
+			// The address the disk is attached at, not its kernel letter:
+			// the guest resolves it through /dev/disk/by-path. Letters follow
+			// enumeration order and came out reversed on cloned workers.
+			Bus:           placement.BusNumber,
+			Unit:          placement.UnitNumber,
 			VG:            fmt.Sprintf("data%d_vg", i+1),
 			LV:            fmt.Sprintf("data%d_lv", i+1),
 			TempMount:     tempMount,

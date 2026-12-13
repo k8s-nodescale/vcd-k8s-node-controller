@@ -39,12 +39,12 @@ func testParams() Params {
 		},
 		Disks: []DiskParam{
 			{
-				Device: "/dev/sdb", VG: "data1_vg", LV: "data1_lv",
+				Bus: 0, Unit: 1, VG: "data1_vg", LV: "data1_lv",
 				TempMount: "/data1", Mount: "/var", FSType: "ext4", SizeGB: 10,
 				RsyncExcludes: []string{"/lib"},
 			},
 			{
-				Device: "/dev/sdc", VG: "data2_vg", LV: "data2_lv",
+				Bus: 0, Unit: 2, VG: "data2_vg", LV: "data2_lv",
 				TempMount: "/data2", Mount: "/var/lib", FSType: "ext4", SizeGB: 30,
 			},
 		},

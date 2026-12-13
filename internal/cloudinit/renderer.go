@@ -24,19 +24,25 @@ import (
 
 // RenderVersion is bumped whenever the rendered output changes in a way that
 // matters to a running guest. It is stamped into every generated file.
-const RenderVersion = "0.9.1"
+const RenderVersion = "0.9.2"
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
 
 // DiskParam describes one additional data disk for the Option A layout.
 //
-// Device is the guest device name (e.g. /dev/sdb). TempMount is the temporary
-// mount used while copying the old contents; Mount is the final fstab mount
-// point (e.g. /var or /var/lib). RsyncExcludes are relative to Mount and keep
-// nested final mounts out of the parent copy (e.g. /lib for /var).
+// Bus and Unit are the SCSI address the platform attached the disk at, and they
+// are the identity the guest uses: it resolves /dev/disk/by-path/...-scsi-<bus>
+// :<unit>:0 instead of a kernel letter. Letters follow the order the guest
+// happened to enumerate its disks in and are not stable across clones - a
+// controller-made worker came up with the 30G disk as sdb and the 10G one as
+// sdc, and it never joined the cluster. TempMount is the temporary mount used
+// while copying the old contents; Mount is the final fstab mount point (e.g.
+// /var or /var/lib). RsyncExcludes are relative to Mount and keep nested final
+// mounts out of the parent copy (e.g. /lib for /var).
 type DiskParam struct {
-	Device        string
+	Bus           int
+	Unit          int
 	VG            string
 	LV            string
 	TempMount     string
@@ -312,8 +318,8 @@ func specHash8(p Params) string {
 		b.WriteByte('|')
 	}
 	for _, d := range p.Disks {
-		fmt.Fprintf(&b, "%s/%s/%s/%s/%s/%s/%d/%s|",
-			d.Device, d.VG, d.LV, d.TempMount, d.Mount, d.FSType, d.SizeGB,
+		fmt.Fprintf(&b, "%d:%d/%s/%s/%s/%s/%s/%d/%s|",
+			d.Bus, d.Unit, d.VG, d.LV, d.TempMount, d.Mount, d.FSType, d.SizeGB,
 			strings.Join(d.RsyncExcludes, ","))
 	}
 	// The guest policy is part of the identity too: a recreated VM whose NTP,

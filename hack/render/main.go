@@ -17,7 +17,8 @@ import (
 )
 
 type diskSpec struct {
-	Device        string   `json:"device"`
+	Bus           int      `json:"bus"`
+	Unit          int      `json:"unit"`
 	VG            string   `json:"vg"`
 	LV            string   `json:"lv"`
 	TempMount     string   `json:"tempMount"`
@@ -85,7 +86,7 @@ func main() {
 	}
 	for _, d := range s.Disks {
 		p.Disks = append(p.Disks, cloudinit.DiskParam{
-			Device: d.Device, VG: d.VG, LV: d.LV, TempMount: d.TempMount,
+			Bus: d.Bus, Unit: d.Unit, VG: d.VG, LV: d.LV, TempMount: d.TempMount,
 			Mount: d.Mount, FSType: d.FSType, SizeGB: d.SizeGB,
 			RsyncExcludes: d.RsyncExcludes,
 		})
