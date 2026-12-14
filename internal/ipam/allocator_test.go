@@ -223,3 +223,91 @@ func TestBlockKeepsForeignAddressesOutOfThePool(t *testing.T) {
 func addrAtForTest(off int) string {
 	return fmt.Sprintf("192.168.100.%d", off)
 }
+
+// A named deletion in the middle of the pool leaves a hole; the next worker
+// must fill it - same address, same ordinal, same name - instead of appending
+// past the highest worker.
+func TestAllocateFillsTheHoleOfANamedDeletion(t *testing.T) {
+	a, err := New(basePlan(), Ledger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ { // wrk-01 .. wrk-05 on .7 .. .11
+		if _, err := a.Allocate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// named delete of wrk-03 (.9), the third of five
+	if err := a.Free("192.168.100.9"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "192.168.100.9" {
+		t.Fatalf("allocated %s, want the hole 192.168.100.9 (wrk-03)", got)
+	}
+	ord, err := a.Ordinal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ord != 3 {
+		t.Fatalf("Ordinal(%s) = %d, want 3", got, ord)
+	}
+}
+
+// Freeing several addresses in any order and scaling out must hand them back
+// in numeric order: ".9" before ".10", not the lexicographic ".10" first.
+func TestAllocateReusesFreedAddressesInNumericOrder(t *testing.T) {
+	a, err := New(basePlan(), Ledger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := a.Allocate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ip := range []string{"192.168.100.10", "192.168.100.9", "192.168.100.11"} {
+		if err := a.Free(ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"192.168.100.9", "192.168.100.10", "192.168.100.11"} {
+		got, err := a.Allocate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("allocated %s, want %s", got, want)
+		}
+	}
+}
+
+func TestLedgerFreeIsSortedNumerically(t *testing.T) {
+	a, err := New(basePlan(), Ledger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := a.Allocate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ip := range []string{"192.168.100.11", "192.168.100.9", "192.168.100.10"} {
+		if err := a.Free(ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := a.Ledger().Free
+	want := []string{"192.168.100.9", "192.168.100.10", "192.168.100.11"}
+	if len(got) != len(want) {
+		t.Fatalf("Free = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Free = %v, want %v", got, want)
+		}
+	}
+}

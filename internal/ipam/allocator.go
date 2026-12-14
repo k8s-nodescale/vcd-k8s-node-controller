@@ -215,12 +215,6 @@ func (a *Allocator) window() (start, end uint64) {
 	return start, end
 }
 
-// inWindow reports whether an offset belongs to this pool. Addresses outside it
-// belong to another pool that declared a neighbouring window.
-func (a *Allocator) inWindow(off uint64) bool {
-	return off >= a.windowStart && off < a.windowEnd
-}
-
 func (a *Allocator) buildReserved() {
 	a.reserveOffset(1) // the subnet's gateway: never shifted by vmIPOffset
 	if a.plan.KubeAPILB > 0 {
@@ -314,25 +308,19 @@ func (a *Allocator) available(addr netip.Addr) bool {
 	return true
 }
 
-// Allocate returns the next free IP, reusing freed addresses first.
+// Allocate returns the numerically lowest free address in the pool's window.
+//
+// That is the slot with the lowest ordinal, which is also the worker name it
+// will get (`Ordinal` -> workerName): a freed address is a hole like any other,
+// so after a named deletion of wrk-03 a scale-out fills wrk-03 again instead of
+// appending past the highest worker, and the pool always holds the lowest N
+// ordinals its replicas ask for.
+//
+// The order is numeric by offset on purpose. Comparing the addresses as strings
+// puts ".10" before ".9" and hands out a higher ordinal while a lower one is
+// free - seen on the vCloud lab on 2026-12-14: a 5 -> 2 scale-in freed .9, .10
+// and .11, and the next worker came back as wrk-04 (.10) with .9 free.
 func (a *Allocator) Allocate() (string, error) {
-	for len(a.ledger.Free) > 0 {
-		s := a.ledger.Free[0]
-		a.ledger.Free = a.ledger.Free[1:]
-		addr, err := netip.ParseAddr(s)
-		if err != nil {
-			continue
-		}
-		if !a.inWindow(a.offsetOf(addr)) {
-			continue
-		}
-		if a.available(addr) {
-			a.used[addr] = struct{}{}
-			a.ledger.Used = append(a.ledger.Used, addr.String())
-			return addr.String(), nil
-		}
-	}
-
 	for off := a.windowStart; off < a.windowEnd; off++ {
 		addr := a.addrAt(off)
 		if !a.available(addr) {
@@ -340,6 +328,10 @@ func (a *Allocator) Allocate() (string, error) {
 		}
 		a.used[addr] = struct{}{}
 		a.ledger.Used = append(a.ledger.Used, addr.String())
+		// The freed list is an observation for status, not the queue the
+		// allocation walks: the scan above is the source of truth. Keep it
+		// honest by dropping an address taken from a hole.
+		a.removeFree(addr)
 		if idx := int(off) - a.plan.WNodeOffset + 1; idx > a.ledger.NextIndex {
 			a.ledger.NextIndex = idx
 		}
@@ -347,6 +339,20 @@ func (a *Allocator) Allocate() (string, error) {
 	}
 	return "", fmt.Errorf("no free IPs in the pool's window of %s (wNodeOffset %d, nodeCount %d)",
 		a.plan.CIDR, a.plan.WNodeOffset, a.plan.NodeCount)
+}
+
+// sortAddrStrings orders address strings numerically: ".9" before ".10".
+// A string that does not parse keeps the lexical position after the parsed
+// ones so a corrupt ledger entry cannot panic the sort.
+func sortAddrStrings(list []string) {
+	sort.SliceStable(list, func(i, j int) bool {
+		a, ea := netip.ParseAddr(list[i])
+		b, eb := netip.ParseAddr(list[j])
+		if ea != nil || eb != nil {
+			return list[i] < list[j]
+		}
+		return a.Compare(b) < 0
+	})
 }
 
 // Ordinal returns the Terraform-style worker ordinal for ip: the offset from
@@ -420,7 +426,7 @@ func (a *Allocator) Reserve(ip string) error {
 		a.ledger.Used = append(a.ledger.Used, addr.String())
 	}
 	a.removeFree(addr)
-	sort.Strings(a.ledger.Used)
+	sortAddrStrings(a.ledger.Used)
 	if ord, err := a.Ordinal(ip); err == nil && ord > a.ledger.NextIndex {
 		a.ledger.NextIndex = ord
 	}
@@ -465,7 +471,7 @@ func (a *Allocator) Free(ip string) error {
 	}
 	a.ledger.Used = kept
 	a.ledger.Free = append(a.ledger.Free, addr.String())
-	sort.Strings(a.ledger.Free)
+	sortAddrStrings(a.ledger.Free)
 	return nil
 }
 
