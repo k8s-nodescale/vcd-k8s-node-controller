@@ -7,8 +7,8 @@ on VMware Cloud Director (vCD) or VMware vSphere. It owns the worker lifecycle
 through `K8sWorkerPool`: creates VMs from a template, boots and joins them to the
 cluster, adopts existing workers by name prefix, scales in/out, replaces drifted
 workers and rolls compute-spec changes. It also manages the worker IP plan,
-guest bootstrap/profile policy, ingress pool membership, capacity pre-flight and
-reports pool state through `K8sWorkerPool` status. One installation serves one
+guest bootstrap/profile policy, capacity pre-flight and reports pool state
+through `K8sWorkerPool` status. One installation serves one
 platform: `vcd` or `vsphere`.
 
 ## Features
@@ -18,9 +18,9 @@ platform: `vcd` or `vsphere`.
 2. Scale-out: creates worker VMs from the selected template, configures disks,
    joins them with a bootstrap token and ready Node reporting.
 3. Adoption of existing workers by `<namePrefix>-wrk-*` without recreating them.
-4. Scale-in: cordon, ingress-pool removal, PDB-aware drain, volume-detach wait,
-   Node delete, VM delete and address release, with `minReplicas`, last-worker
-   and node-local-volume guards.
+4. Scale-in: cordon, PDB-aware drain, volume-detach wait, Node delete, VM delete
+   and address release, with `minReplicas`, last-worker and node-local-volume
+   guards.
 5. Named removal and replacement via `scaleDown.deleteWorkers` and the
    `k8s-nodescale.github.io/replace-worker` annotation.
 6. IPAM aware of Terraform's `ip_plan`: reservations, address windows, ledger
@@ -38,9 +38,8 @@ platform: `vcd` or `vsphere`.
     CPU, memory or storage instead of failing a create halfway.
 12. Rolling compute-spec changes: resizes or replaces workers within
     `rollout.maxUnavailable`.
-13. NSX-V ingress pool membership for ready workers.
-14. Optional management UI served by the controller chart.
-15. Helm chart with CRDs, RBAC, platform credentials Secret, guest-policy
+13. Optional management UI served by the controller chart.
+14. Helm chart with CRDs, RBAC, platform credentials Secret, guest-policy
     bootstrap and one-platform-per-installation validation.
 
 ## Installation
@@ -108,8 +107,6 @@ Before `kubectl apply -f nodescale-manifest.yaml`, review and update:
 - `spec.vcd.*` or `spec.vsphere.*` placement fields — the generated values are
   from `example.tfvars` and must be replaced with this cluster's values (the
   warning comment lists the fields).
-- `spec.ingressPool` — generated as `{}`; on vCD copy the live pool's NSX-V
-  values if workers should join the ingress LB pool.
 - `spec.flavor.template` — must match the cluster's VM template.
 - `spec.capacity`, `spec.reconciliation`, `spec.profileReconcile` and
   `spec.scaleDown` — omitted to use controller/CRD defaults; add them when the
