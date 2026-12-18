@@ -63,6 +63,13 @@ const (
 	// VMs, the Node objects and the ingress pool members behind with nothing
 	// left to own them.
 	FinalizerName = AnnotationDomain + "/workerpool-cleanup"
+
+	// AllowPoolDeleteAnnotation is the break-glass switch for deleting a
+	// K8sWorkerPool. Without it set to "true" on the pool, the cleanup
+	// finalizer refuses to drain or delete any worker; the object stays in
+	// Terminating and reports PoolDeletionBlocked. This prevents an accidental
+	// "kubectl delete k8sworkerpool" from wiping a live production pool.
+	AllowPoolDeleteAnnotation = AnnotationDomain + "/allow-pool-delete"
 )
 
 // Rollout phases reported in status.rollout.
@@ -160,7 +167,8 @@ type K8sWorkerPoolSpec struct {
 	Reconciliation ReconciliationPolicy `json:"reconciliation,omitempty"`
 
 	// Rollout controls compute-spec changes (CPU, memory, system disk). The
-	// zero value means a Rolling rollout, one worker at a time.
+	// default is Manual: workers are only changed when explicitly annotated;
+	// Rolling is an operator choice, never the chart's default.
 	// +optional
 	Rollout RolloutPolicy `json:"rollout,omitempty"`
 
@@ -183,6 +191,7 @@ type ProfileReconcilePolicy struct {
 	// Allow permits the page to start the reconcile. It is false by default and
 	// can only be changed on the object itself (kubectl), the same way
 	// scaleDown.allowLastWorker is: the action replaces every diverged worker.
+	// +kubebuilder:default=false
 	// +optional
 	Allow bool `json:"allow,omitempty"`
 }
@@ -269,9 +278,11 @@ type ReconciliationPolicy struct {
 // RolloutPolicy controls how spec.flavor changes are applied to existing workers.
 type RolloutPolicy struct {
 	// Strategy is Rolling (resize automatically) or Manual (only workers
-	// annotated k8s-nodescale.github.io/resize=allow are resized).
+	// annotated k8s-nodescale.github.io/resize=allow are resized). Manual is
+	// the safe default for an existing cluster: adopting a pool or changing
+	// flavor never touches running workers until an operator opts in.
 	// +kubebuilder:validation:Enum=Rolling;Manual
-	// +kubebuilder:default=Rolling
+	// +kubebuilder:default=Manual
 	// +optional
 	Strategy string `json:"strategy,omitempty"`
 
@@ -339,6 +350,29 @@ type BootstrapConfig struct {
 	// the operator's network.
 	// +optional
 	SSHAllowedSources []string `json:"sshAllowedSources,omitempty"`
+
+	// Timezone is the guest system time zone, e.g. Europe/Moscow. Empty keeps
+	// the image default.
+	// +optional
+	Timezone string `json:"timezone,omitempty"`
+
+	// SSSDConfigRef names a ConfigMap or Secret key holding the complete
+	// /etc/sssd/sssd.conf content. When set, the guest installs sssd,
+	// libnss-sss and libpam-sss, writes the config with mode 0600, enables
+	// sss in nsswitch/PAM and enables/restarts sssd.
+	// +optional
+	SSSDConfigRef *ConfigKeyRef `json:"sssdConfigRef,omitempty"`
+
+	// SudoersGroups are group names granted passwordless sudo in
+	// /etc/sudoers.d/nodescale-groups. Names must not contain whitespace,
+	// colons or control characters.
+	// +optional
+	SudoersGroups []string `json:"sudoersGroups,omitempty"`
+
+	// AccessGroups are user/group names added to /etc/security/access.conf as
+	// "+:<name>:ALL" before any active deny-all line.
+	// +optional
+	AccessGroups []string `json:"accessGroups,omitempty"`
 
 	// NTPServers are the chrony sources written into the guest, each as
 	// "server <host> iburst". Empty keeps the image's own configuration: the
@@ -618,6 +652,15 @@ type VSphereRef struct {
 // is not shifted.
 type IPPlan struct {
 	CIDR string `json:"cidr"`
+
+	// Gateway is the IPv4 default gateway the worker guests use. When empty
+	// the controller keeps the historical derivation: the first host of CIDR
+	// (network + 1). A cluster whose gateway is not that address - vSphere
+	// Terraform places it at cidrhost(cidr, -2), for example - sets it here.
+	// It must be a usable host address inside CIDR and outside the worker
+	// window.
+	// +optional
+	Gateway string `json:"gateway,omitempty"`
 
 	// VMIPOffset is Terraform's vm_ip_offset: how many addresses of the
 	// subnet are skipped before the VM range begins. It exists for the case

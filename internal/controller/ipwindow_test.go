@@ -87,6 +87,35 @@ func TestValidateIPWindow(t *testing.T) {
 			plan:    infrav1.IPPlan{CIDR: "192.168.100.7", NodeCount: 10},
 			wantErr: "CIDR",
 		},
+		{
+			name: "an explicit gateway outside the worker window",
+			plan: infrav1.IPPlan{
+				CIDR: "11.111.12.64/26", Gateway: "11.111.12.126",
+				VMIPOffset: 0, DVMOffset: 36, KubeAPILB: 1, LBNodeOffset: 2,
+				LBNodeCount: 2, MNodeOffset: 4, MasterCount: 3,
+				WNodeOffset: 7, NodeCount: 20,
+			},
+		},
+		{
+			name:    "an explicit gateway outside the CIDR",
+			plan:    infrav1.IPPlan{CIDR: "192.168.100.0/24", Gateway: "10.0.0.1", WNodeOffset: 7, NodeCount: 10},
+			wantErr: "outside",
+		},
+		{
+			name:    "an explicit gateway that is the network address",
+			plan:    infrav1.IPPlan{CIDR: "192.168.100.0/24", Gateway: "192.168.100.0", WNodeOffset: 7, NodeCount: 10},
+			wantErr: "network or broadcast",
+		},
+		{
+			name:    "an explicit gateway inside the worker window",
+			plan:    infrav1.IPPlan{CIDR: "192.168.100.0/24", Gateway: "192.168.100.10", WNodeOffset: 7, NodeCount: 10},
+			wantErr: "inside the worker window",
+		},
+		{
+			name:    "an explicit gateway that is not IPv4",
+			plan:    infrav1.IPPlan{CIDR: "192.168.100.0/24", Gateway: "gw", WNodeOffset: 7, NodeCount: 10},
+			wantErr: "IPv4",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

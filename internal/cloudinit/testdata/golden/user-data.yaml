@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.9.2 hash=9c470fc74e5c
+# render=0.10.1 hash=2f52d0c8bd6f
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -67,13 +67,23 @@ bootcmd:
     chmod 600 /etc/netplan/01-netplan.yaml
     rm -f /etc/netplan/50-cloud-init.yaml
     netplan apply || true
-  # The image ships /etc/security/access.conf ending in "-:ALL:ALL" with
-  # pam_access enabled for login and sshd, so an account without an allow line
-  # cannot log in at all - console included. The Terraform baseline inserts the
-  # same line for the cluster account.
+  # The image ships /etc/security/access.conf with a deny-all line (sometimes
+  # commented out) and pam_access enabled for login and sshd, so an account
+  # without an allow line may be denied. Insert "+:<principal>:ALL" ahead of an
+  # active deny-all, or append when the image only carries the commented form.
   - |
-    grep -q '^+:ubuntu:ALL$' /etc/security/access.conf 2>/dev/null ||
-      sed -i '/^-:ALL:ALL/i +:ubuntu:ALL' /etc/security/access.conf
+    ACCESS=/etc/security/access.conf
+    touch "$ACCESS"
+    add_access() {
+      entry="$1"
+      grep -qxF "+:${entry}:ALL" "$ACCESS" && return 0
+      if grep -qE '^-[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL[[:space:]]*$' "$ACCESS"; then
+        sed -i "/^-[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL/i +:${entry}:ALL" "$ACCESS"
+      else
+        echo "+:${entry}:ALL" >> "$ACCESS"
+      fi
+    }
+    add_access 'ubuntu'
   - |
     if [ -x /usr/local/sbin/prepare-data-disks.sh ]; then
       /usr/local/sbin/prepare-data-disks.sh || echo "prepare-data-disks.sh failed, continuing"
@@ -113,6 +123,16 @@ write_files:
       KbdInteractiveAuthentication yes
       PermitRootLogin no
     permissions: '0600'
+
+  # The Terraform baseline ships /etc/crictl.yaml next to cri-tools so crictl
+  # uses the same runtime endpoint, timeout and log level on every worker.
+  - path: /etc/crictl.yaml
+    permissions: '0644'
+    content: |
+      runtime-endpoint: unix:///var/run/containerd/containerd.sock
+      image-endpoint: unix:///var/run/containerd/containerd.sock
+      timeout: 10
+      debug: false
   # bootstrap.caBundleRef: one file per certificate, then one
   # update-ca-certificates run in runcmd. The Terraform baseline does the same
   # through cloud-init's ca_certs.trusted.
@@ -187,7 +207,7 @@ write_files:
       fail=0
 
       check() { # mountpoint expected_device size_gb
-        local mnt="$1" want="$2" want_gb="$3" src have_gb
+        local mnt="$1" want="$2" want_gb="$3" src have_gb tolerance min_gb
         if ! src=$(findmnt -n -o SOURCE --target "$mnt" 2>/dev/null) || [[ -z "$src" ]]; then
           log "FAIL $mnt is not a mount point"
           fail=1
@@ -201,10 +221,23 @@ write_files:
         have_gb=$(df -BG --output=size "$mnt" 2>/dev/null | tail -1 | tr -dc '0-9')
         if [[ -z "$have_gb" ]]; then
           log "WARN could not read the size of $mnt"
-        elif (( have_gb + 1 < want_gb )); then
-          log "FAIL $mnt is ${have_gb}G, expected about ${want_gb}G"
-          fail=1
-          return
+        else
+          # ext4 metadata loses about 2% of the nominal disk size; a 100G disk
+          # reports 98G and a 150G disk 147G. Allow 5% (at least 1G) instead of a
+          # fixed 1G tolerance, which rejected every larger disk.
+          tolerance=$(( want_gb / 20 ))
+          if (( tolerance < 1 )); then
+            tolerance=1
+          fi
+          min_gb=$(( want_gb - tolerance ))
+          if (( min_gb < 1 )); then
+            min_gb=1
+          fi
+          if (( have_gb < min_gb )); then
+            log "FAIL $mnt is ${have_gb}G, expected about ${want_gb}G (at least ${min_gb}G usable)"
+            fail=1
+            return
+          fi
         fi
         log "ok $mnt on $src (${have_gb}G)"
       }
@@ -690,7 +723,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.9.2 hash=9c470fc74e5c"
+      log "starting prerequisites render=0.10.1 hash=2f52d0c8bd6f"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -781,6 +814,26 @@ write_files:
       APT::Periodic::Unattended-Upgrade "0";
       APTCONF
       log "unattended upgrades and Pro hooks removed, periodic apt disabled"
+      # Time sync: install chrony when the image does not carry it and write the
+      # declared sources. A generic Ubuntu cloud image has only
+      # systemd-timesyncd, so writing /etc/chrony/chrony.conf alone was a no-op.
+      if ! command -v chronyd >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}' chrony 2>/dev/null | grep -q 'install ok installed'; then
+        apt-get update -y
+        DEBIAN_FRONTEND=noninteractive apt-get install -y chrony
+      fi
+      systemctl disable --now systemd-timesyncd >/dev/null 2>&1 || true
+      if [[ -f /etc/chrony/chrony.conf ]]; then
+        sed -i '/^# BEGIN nodescale ntp$/,/^# END nodescale ntp$/d' /etc/chrony/chrony.conf
+        {
+          echo '# BEGIN nodescale ntp'
+          echo 'server ntp1.example.com iburst'
+          echo 'server ntp2.example.com iburst'
+          echo '# END nodescale ntp'
+        } >> /etc/chrony/chrony.conf
+      fi
+      systemctl enable chrony || true
+      systemctl restart chrony || log "WARNING: chrony failed to start; continuing"
+      log "chrony configured"
 
       K8S_MINOR="v1.35"
       K8S_VERSION="1.35.9-1.1"
@@ -831,15 +884,18 @@ write_files:
       ctrd_want=""
       ctrd_have=$(dpkg-query -W -f='${Version}' containerd 2>/dev/null || true)
       ctrd_replaced=0
+      mkdir -p /etc/containerd
       if ! command -v containerd >/dev/null 2>&1 || { [[ -n "$ctrd_want" ]] && [[ "$ctrd_have" != "$ctrd_want" ]]; }; then
         apt-get update -y
         if [[ -n "$ctrd_want" ]]; then
           DEBIAN_FRONTEND=noninteractive apt-get install -y "containerd=${ctrd_want}" cloud-guest-utils
-          apt-mark hold containerd
           ctrd_replaced=1
         else
           DEBIAN_FRONTEND=noninteractive apt-get install -y containerd cloud-guest-utils
         fi
+      fi
+      if [[ -n "$ctrd_want" ]] && dpkg-query -W -f='${Version}' containerd >/dev/null 2>&1; then
+        apt-mark hold containerd
       fi
       if [[ "$ctrd_replaced" == "1" ]]; then
         # The image's config belongs to the image's runtime. A downgrade to the
@@ -848,7 +904,6 @@ write_files:
         containerd config default > /etc/containerd/config.toml
         log "regenerated the containerd config for the installed version"
       fi
-      mkdir -p /etc/containerd
       # A generic image ships no containerd config at all (the package does not
       # own the path) and the built-in defaults use SystemdCgroup=false, which
       # the systemd cgroup driver kubelet runs cannot work with. Generate the
@@ -937,6 +992,8 @@ write_files:
         else
           DEBIAN_FRONTEND=noninteractive apt-get install -y kubelet kubeadm kubectl
         fi
+      fi
+      if [[ -n "$k8s_want" ]] && command -v kubeadm >/dev/null 2>&1; then
         apt-mark hold kubelet kubeadm kubectl
       fi
       # cri-tools is what provides crictl. The Terraform baseline installs it
@@ -945,10 +1002,15 @@ write_files:
       # version is declared still gets whatever the Kubernetes source carries.
       cri_want="${CRI_TOOLS_VERSION}"
       cri_have=$(dpkg-query -W -f='${Version}' cri-tools 2>/dev/null || true)
-      if [[ -n "$cri_want" && "$cri_have" != "$cri_want" ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+      if [[ -n "$cri_want" ]]; then
+        if [[ "$cri_have" != "$cri_want" ]]; then
+          if [[ -z "$cri_have" && ! -s /etc/apt/sources.list.d/kubernetes.list ]]; then
+            apt-get update -y
+          fi
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+        fi
         apt-mark hold cri-tools
-      elif [[ -z "$cri_want" && -z "$cri_have" ]]; then
+      elif [[ -z "$cri_have" ]]; then
         DEBIAN_FRONTEND=noninteractive apt-get install -y cri-tools
       fi
       systemctl enable kubelet
@@ -967,7 +1029,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.9.2 hash=9c470fc74e5c"
+      log "starting join render=0.10.1 hash=2f52d0c8bd6f"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

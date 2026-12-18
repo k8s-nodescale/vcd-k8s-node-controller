@@ -49,6 +49,21 @@ func (in *BootstrapConfig) DeepCopyInto(out *BootstrapConfig) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.SSSDConfigRef != nil {
+		in, out := &in.SSSDConfigRef, &out.SSSDConfigRef
+		*out = new(ConfigKeyRef)
+		**out = **in
+	}
+	if in.SudoersGroups != nil {
+		in, out := &in.SudoersGroups, &out.SudoersGroups
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
+	if in.AccessGroups != nil {
+		in, out := &in.AccessGroups, &out.AccessGroups
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.NTPServers != nil {
 		in, out := &in.NTPServers, &out.NTPServers
 		*out = make([]string, len(*in))

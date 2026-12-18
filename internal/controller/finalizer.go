@@ -51,6 +51,16 @@ func (r *WorkerPoolReconciler) reconcilePoolDeletion(ctx context.Context, pool *
 		// existed, or another writer removed it already.
 		return ctrl.Result{}, nil
 	}
+	if !allowPoolDeletion(pool) {
+		msg := fmt.Sprintf(
+			"pool deletion is blocked: annotate this K8sWorkerPool with %s=true to allow the controller to drain and delete its workers; no worker was touched",
+			infrav1.AllowPoolDeleteAnnotation)
+		if c := meta.FindStatusCondition(pool.Status.Conditions, "Ready"); c == nil || c.Reason != "PoolDeletionBlocked" {
+			r.eventf(pool, corev1.EventTypeWarning, "WorkerPoolDeletionBlocked", msg)
+		}
+		r.setCondition(pool, metav1.ConditionFalse, "PoolDeletionBlocked", msg)
+		return ctrl.Result{RequeueAfter: requeueConverged}, nil
+	}
 
 	prov, perr := r.platform(pool)
 	if perr != nil {
@@ -108,6 +118,12 @@ func (r *WorkerPoolReconciler) reconcilePoolDeletion(ctx context.Context, pool *
 		return ctrl.Result{RequeueAfter: requeueConverged}, nil
 	}
 	return res, err
+}
+
+// allowPoolDeletion is the break-glass check on pool deletion. The cleanup
+// finalizer otherwise turns an accidental delete into deleting every worker.
+func allowPoolDeletion(pool *infrav1.K8sWorkerPool) bool {
+	return strings.EqualFold(strings.TrimSpace(pool.Annotations[infrav1.AllowPoolDeleteAnnotation]), "true")
 }
 
 // releasePool removes the finalizer once no worker is left. The object is

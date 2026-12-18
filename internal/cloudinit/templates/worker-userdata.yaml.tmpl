@@ -107,13 +107,30 @@ bootcmd:
   - |
     printf '%s\n' '{{ .OSUser }}:{{ .OSPasswordHash }}' | chpasswd -e || true
 {{- end }}
-  # The image ships /etc/security/access.conf ending in "-:ALL:ALL" with
-  # pam_access enabled for login and sshd, so an account without an allow line
-  # cannot log in at all - console included. The Terraform baseline inserts the
-  # same line for the cluster account.
+  # The image ships /etc/security/access.conf with a deny-all line (sometimes
+  # commented out) and pam_access enabled for login and sshd, so an account
+  # without an allow line may be denied. Insert "+:<principal>:ALL" ahead of an
+  # active deny-all, or append when the image only carries the commented form.
   - |
-    grep -q '^+:{{ .OSUser }}:ALL$' /etc/security/access.conf 2>/dev/null ||
-      sed -i '/^-:ALL:ALL/i +:{{ .OSUser }}:ALL' /etc/security/access.conf
+    ACCESS=/etc/security/access.conf
+    touch "$ACCESS"
+    add_access() {
+      entry="$1"
+      grep -qxF "+:${entry}:ALL" "$ACCESS" && return 0
+      if grep -qE '^-[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL[[:space:]]*$' "$ACCESS"; then
+        sed -i "/^-[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL/i +:${entry}:ALL" "$ACCESS"
+      else
+        echo "+:${entry}:ALL" >> "$ACCESS"
+      fi
+    }
+    add_access '{{ .OSUser }}'
+{{- range .AccessGroups }}
+    add_access '{{ . }}'
+{{- end }}
+{{- if .SSSDConfig }}
+  - |
+    install -d -m 0700 -o root -g root /etc/sssd /etc/sssd/conf.d
+{{- end }}
   - |
     if [ -x /usr/local/sbin/prepare-data-disks.sh ]; then
       /usr/local/sbin/prepare-data-disks.sh || echo "prepare-data-disks.sh failed, continuing"
@@ -155,6 +172,35 @@ write_files:
       KbdInteractiveAuthentication yes
       PermitRootLogin no
     permissions: '0600'
+
+  # The Terraform baseline ships /etc/crictl.yaml next to cri-tools so crictl
+  # uses the same runtime endpoint, timeout and log level on every worker.
+  - path: /etc/crictl.yaml
+    permissions: '0644'
+    content: |
+      runtime-endpoint: unix:///var/run/containerd/containerd.sock
+      image-endpoint: unix:///var/run/containerd/containerd.sock
+      timeout: 10
+      debug: false
+
+{{- if .SudoersGroups }}
+  # bootstrap.sudoersGroups: passwordless sudo for the listed groups.
+  - path: /etc/sudoers.d/nodescale-groups
+    permissions: '0440'
+    content: |
+      # Written by the node controller: bootstrap.sudoersGroups.
+{{- range .SudoersGroups }}
+      %{{ . }} ALL=(ALL:ALL) NOPASSWD: ALL
+{{- end }}
+{{- end }}
+
+{{- if .SSSDConfigFile }}
+  # bootstrap.sssdConfigRef: complete sssd.conf; 0600 root:root.
+  - path: /etc/sssd/sssd.conf
+    permissions: '0600'
+    content: |
+{{ .SSSDConfigFile }}
+{{- end }}
 
   {{- range .CACertFiles }}
   # bootstrap.caBundleRef: one file per certificate, then one
@@ -361,6 +407,30 @@ write_files:
       APTCONF
       log "unattended upgrades and Pro hooks removed, periodic apt disabled"
 
+{{- if .NTPServers }}
+      # Time sync: install chrony when the image does not carry it and write the
+      # declared sources. A generic Ubuntu cloud image has only
+      # systemd-timesyncd, so writing /etc/chrony/chrony.conf alone was a no-op.
+      if ! command -v chronyd >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}' chrony 2>/dev/null | grep -q 'install ok installed'; then
+        apt-get update -y
+        DEBIAN_FRONTEND=noninteractive apt-get install -y chrony
+      fi
+      systemctl disable --now systemd-timesyncd >/dev/null 2>&1 || true
+      if [[ -f /etc/chrony/chrony.conf ]]; then
+        sed -i '/^# BEGIN nodescale ntp$/,/^# END nodescale ntp$/d' /etc/chrony/chrony.conf
+        {
+          echo '# BEGIN nodescale ntp'
+      {{- range .NTPServers }}
+          echo 'server {{ . }} iburst'
+      {{- end }}
+          echo '# END nodescale ntp'
+        } >> /etc/chrony/chrony.conf
+      fi
+      systemctl enable chrony || true
+      systemctl restart chrony || log "WARNING: chrony failed to start; continuing"
+      log "chrony configured"
+{{- end }}
+
       K8S_MINOR="{{ .K8sMinorRepo }}"
       K8S_VERSION="{{ .K8sVersion }}"
       CRI_TOOLS_VERSION="{{ .CriToolsVersion }}"
@@ -416,15 +486,18 @@ write_files:
       ctrd_want="{{ .ContainerdVersion }}"
       ctrd_have=$(dpkg-query -W -f='${Version}' containerd 2>/dev/null || true)
       ctrd_replaced=0
+      mkdir -p /etc/containerd
       if ! command -v containerd >/dev/null 2>&1 || { [[ -n "$ctrd_want" ]] && [[ "$ctrd_have" != "$ctrd_want" ]]; }; then
         apt-get update -y
         if [[ -n "$ctrd_want" ]]; then
           DEBIAN_FRONTEND=noninteractive apt-get install -y "containerd=${ctrd_want}" cloud-guest-utils
-          apt-mark hold containerd
           ctrd_replaced=1
         else
           DEBIAN_FRONTEND=noninteractive apt-get install -y containerd cloud-guest-utils
         fi
+      fi
+      if [[ -n "$ctrd_want" ]] && dpkg-query -W -f='${Version}' containerd >/dev/null 2>&1; then
+        apt-mark hold containerd
       fi
       if [[ "$ctrd_replaced" == "1" ]]; then
         # The image's config belongs to the image's runtime. A downgrade to the
@@ -433,7 +506,6 @@ write_files:
         containerd config default > /etc/containerd/config.toml
         log "regenerated the containerd config for the installed version"
       fi
-      mkdir -p /etc/containerd
 {{- if .FullConfigFile }}
       # bootstrap.containerd.configRef owns the file; only check that the guest
       # really received it.
@@ -561,6 +633,8 @@ write_files:
         else
           DEBIAN_FRONTEND=noninteractive apt-get install -y kubelet kubeadm kubectl
         fi
+      fi
+      if [[ -n "$k8s_want" ]] && command -v kubeadm >/dev/null 2>&1; then
         apt-mark hold kubelet kubeadm kubectl
       fi
       # cri-tools is what provides crictl. The Terraform baseline installs it
@@ -569,12 +643,41 @@ write_files:
       # version is declared still gets whatever the Kubernetes source carries.
       cri_want="${CRI_TOOLS_VERSION}"
       cri_have=$(dpkg-query -W -f='${Version}' cri-tools 2>/dev/null || true)
-      if [[ -n "$cri_want" && "$cri_have" != "$cri_want" ]]; then
-        DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+      if [[ -n "$cri_want" ]]; then
+        if [[ "$cri_have" != "$cri_want" ]]; then
+          if [[ -z "$cri_have" && ! -s /etc/apt/sources.list.d/kubernetes.list ]]; then
+            apt-get update -y
+          fi
+          DEBIAN_FRONTEND=noninteractive apt-get install -y "cri-tools=${cri_want}"
+        fi
         apt-mark hold cri-tools
-      elif [[ -z "$cri_want" && -z "$cri_have" ]]; then
+      elif [[ -z "$cri_have" ]]; then
         DEBIAN_FRONTEND=noninteractive apt-get install -y cri-tools
       fi
+{{- if .SSSDConfig }}
+      # SSSD / domain authentication, when bootstrap.sssdConfigRef is set.
+      if ! dpkg-query -W -f='${Status}' sssd 2>/dev/null | grep -q 'install ok installed' ||
+         ! dpkg-query -W -f='${Status}' libnss-sss 2>/dev/null | grep -q 'install ok installed' ||
+         ! dpkg-query -W -f='${Status}' libpam-sss 2>/dev/null | grep -q 'install ok installed'; then
+        apt-get update -y
+        DEBIAN_FRONTEND=noninteractive apt-get install -y sssd libnss-sss libpam-sss
+      fi
+      if [[ -f /etc/sssd/sssd.conf ]]; then
+        chmod 0600 /etc/sssd/sssd.conf
+        for db in passwd group shadow; do
+          if grep -qE "^${db}:" /etc/nsswitch.conf 2>/dev/null; then
+            grep -qE "^${db}:.*[[:space:]]sss([[:space:]]|$)" /etc/nsswitch.conf || \
+              sed -i "s/^\(${db}:.*\)$/\1 sss/" /etc/nsswitch.conf
+          fi
+        done
+        if command -v pam-auth-update >/dev/null 2>&1; then
+          DEBIAN_FRONTEND=noninteractive pam-auth-update --enable sss >/dev/null 2>&1 || true
+        fi
+        systemctl enable sssd || true
+        systemctl restart sssd || log "WARNING: sssd failed to start; continuing"
+        log "sssd configured"
+      fi
+{{- end }}
       systemctl enable kubelet
 
       touch "$MARKER"
@@ -758,6 +861,17 @@ runcmd:
     ' /etc/hosts > /etc/hosts.nodescale
     cat /etc/hosts.nodescale > /etc/hosts
     rm -f /etc/hosts.nodescale
+{{- if .Timezone }}
+  # bootstrap.timezone
+  - |
+    if command -v timedatectl >/dev/null 2>&1; then
+      timedatectl set-timezone '{{ .Timezone }}' || true
+    fi
+    if [ -f /usr/share/zoneinfo/{{ .Timezone }} ]; then
+      ln -sf /usr/share/zoneinfo/{{ .Timezone }} /etc/localtime || true
+      echo '{{ .Timezone }}' > /etc/timezone || true
+    fi
+{{- end }}
 {{- if .CACertFiles }}
   # Trust the pool's CA bundle before anything reaches the network: apt, the
   # Kubernetes repository and the container registry all use it.

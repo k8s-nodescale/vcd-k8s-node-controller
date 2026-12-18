@@ -66,6 +66,13 @@ spec:
                 description: Bootstrap carries OS/cloud-init inputs used to render
                   new worker user-data.
                 properties:
+                  accessGroups:
+                    description: |-
+                      AccessGroups are user/group names added to /etc/security/access.conf as
+                      "+:<name>:ALL" before any active deny-all line.
+                    items:
+                      type: string
+                    type: array
                   apt:
                     description: |-
                       Apt replaces the image's package sources with the environment's mirror.
@@ -323,6 +330,48 @@ spec:
                     - key
                     - name
                     type: object
+                  sssdConfigRef:
+                    description: |-
+                      SSSDConfigRef names a ConfigMap or Secret key holding the complete
+                      /etc/sssd/sssd.conf content. When set, the guest installs sssd,
+                      libnss-sss and libpam-sss, writes the config with mode 0600, enables
+                      sss in nsswitch/PAM and enables/restarts sssd.
+                    properties:
+                      key:
+                        description: Key is the data key holding the value.
+                        type: string
+                      kind:
+                        description: |-
+                          Kind is ConfigMap (the default) or Secret. A CA bundle is public and
+                          belongs in a ConfigMap; Secret is accepted for installs that keep all
+                          their configuration in one store.
+                        enum:
+                        - ConfigMap
+                        - Secret
+                        type: string
+                      name:
+                        description: Name is the object name.
+                        type: string
+                      namespace:
+                        description: |-
+                          Namespace defaults to the namespace of the K8sWorkerPool, and to the
+                          controller's own namespace when the pool is cluster-scoped (which it is):
+                          that is where the chart puts the objects an installation shares. A
+                          reference from the installation-wide bootstrap ConfigMap always resolves
+                          in the controller's namespace.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                  sudoersGroups:
+                    description: |-
+                      SudoersGroups are group names granted passwordless sudo in
+                      /etc/sudoers.d/nodescale-groups. Names must not contain whitespace,
+                      colons or control characters.
+                    items:
+                      type: string
+                    type: array
                   sysctls:
                     additionalProperties:
                       type: string
@@ -332,6 +381,11 @@ spec:
                       overrides the image's). The Kubernetes-required ones (bridge-nf-call,
                       ip_forward) are always written and do not belong here.
                     type: object
+                  timezone:
+                    description: |-
+                      Timezone is the guest system time zone, e.g. Europe/Moscow. Empty keeps
+                      the image default.
+                    type: string
                 type: object
               capacity:
                 description: |-
@@ -488,6 +542,15 @@ spec:
                       spec.vcd because the offset belongs to the address plan, not to the
                       platform.
                     type: integer
+                  gateway:
+                    description: |-
+                      Gateway is the IPv4 default gateway the worker guests use. When empty
+                      the controller keeps the historical derivation: the first host of CIDR
+                      (network + 1). A cluster whose gateway is not that address - vSphere
+                      Terraform places it at cidrhost(cidr, -2), for example - sets it here.
+                      It must be a usable host address inside CIDR and outside the worker
+                      window.
+                    type: string
                   ingressLB:
                     type: integer
                   kubeapiLB:
@@ -577,6 +640,7 @@ spec:
                   change to this object (kubectl), never from the page.
                 properties:
                   allow:
+                    default: false
                     description: |-
                       Allow permits the page to start the reconcile. It is false by default and
                       can only be changed on the object itself (kubectl), the same way
@@ -655,7 +719,8 @@ spec:
               rollout:
                 description: |-
                   Rollout controls compute-spec changes (CPU, memory, system disk). The
-                  zero value means a Rolling rollout, one worker at a time.
+                  default is Manual: workers are only changed when explicitly annotated;
+                  Rolling is an operator choice, never the chart's default.
                 properties:
                   maxUnavailable:
                     anyOf:
@@ -686,10 +751,12 @@ spec:
                       take to become Ready.
                     type: string
                   strategy:
-                    default: Rolling
+                    default: Manual
                     description: |-
                       Strategy is Rolling (resize automatically) or Manual (only workers
-                      annotated k8s-nodescale.github.io/resize=allow are resized).
+                      annotated k8s-nodescale.github.io/resize=allow are resized). Manual is
+                      the safe default for an existing cluster: adopting a pool or changing
+                      flavor never touches running workers until an operator opts in.
                     enum:
                     - Rolling
                     - Manual

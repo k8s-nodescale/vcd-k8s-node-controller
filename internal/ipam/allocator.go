@@ -15,7 +15,10 @@ import (
 // once, so every offset the allocator stores and reports afterwards is absolute
 // inside the prefix.
 type Plan struct {
-	CIDR         string
+	CIDR string
+	// Gateway is the explicit IPv4 default gateway. Empty keeps the legacy
+	// first-host (offset 1) gateway reservation and validation rule.
+	Gateway      string
 	VMIPOffset   int
 	MNodeOffset  int
 	WNodeOffset  int
@@ -63,7 +66,7 @@ func shiftPlan(plan Plan) Plan {
 // A wrong offset is expensive - it either silently protects the wrong address
 // or hands out an address the cluster already uses - so nothing here is
 // clamped: the plan is refused and the operator sees which number is wrong.
-func validatePlan(plan Plan, total uint64) error {
+func validatePlan(plan Plan, prefix netip.Prefix, total uint64) error {
 	if plan.NodeCount < 1 {
 		return fmt.Errorf("nodeCount %d must be at least 1: a pool without a window would take the whole network", plan.NodeCount)
 	}
@@ -86,6 +89,24 @@ func validatePlan(plan Plan, total uint64) error {
 	case start+int64(plan.NodeCount)-1 > last:
 		return fmt.Errorf("nodeCount %d from offset %d (wNodeOffset %d, vmIPOffset %d) does not fit %s: the window would end past the last usable address (%d available)",
 			plan.NodeCount, start, plan.WNodeOffset, plan.VMIPOffset, plan.CIDR, last-start+1)
+	}
+	if gw := strings.TrimSpace(plan.Gateway); gw != "" {
+		addr, err := netip.ParseAddr(gw)
+		if err != nil || !addr.Is4() {
+			return fmt.Errorf("gateway %q is not an IPv4 address", plan.Gateway)
+		}
+		off, ok := offsetInPrefix(prefix, addr)
+		if !ok {
+			return fmt.Errorf("gateway %s is outside %s", gw, plan.CIDR)
+		}
+		if off == 0 || off == total-1 {
+			return fmt.Errorf("gateway %s is the network or broadcast address of %s", gw, plan.CIDR)
+		}
+		end := uint64(start) + uint64(plan.NodeCount) - 1
+		if off >= uint64(start) && off <= end {
+			return fmt.Errorf("gateway %s (offset %d) is inside the worker window offsets %d..%d of %s",
+				gw, off, start, end, plan.CIDR)
+		}
 	}
 	// Infrastructure offsets are reserved, so one that falls outside the prefix
 	// would be a silent no-op and the address would be handed to a worker.
@@ -140,8 +161,9 @@ func Validate(plan Plan) error {
 	if !p.Addr().Is4() {
 		return fmt.Errorf("only IPv4 CIDRs are supported, got %q", plan.CIDR)
 	}
-	total := uint64(1) << uint(32-p.Masked().Bits())
-	return validatePlan(plan, total)
+	p = p.Masked()
+	total := uint64(1) << uint(32-p.Bits())
+	return validatePlan(plan, p, total)
 }
 
 // Ledger is the persisted allocation state.
@@ -178,7 +200,7 @@ func New(plan Plan, ledger Ledger) (*Allocator, error) {
 	}
 	p = p.Masked()
 	total := uint64(1) << uint(32-p.Bits())
-	if err := validatePlan(plan, total); err != nil {
+	if err := validatePlan(plan, p, total); err != nil {
 		return nil, err
 	}
 
@@ -216,7 +238,15 @@ func (a *Allocator) window() (start, end uint64) {
 }
 
 func (a *Allocator) buildReserved() {
-	a.reserveOffset(1) // the subnet's gateway: never shifted by vmIPOffset
+	if gw := strings.TrimSpace(a.plan.Gateway); gw != "" {
+		// An explicit gateway replaces the first-host default. New validated
+		// it as an address inside the prefix, so parsing cannot fail here.
+		if addr, err := netip.ParseAddr(gw); err == nil {
+			a.reserved[addr] = struct{}{}
+		}
+	} else {
+		a.reserveOffset(1) // the subnet's gateway: never shifted by vmIPOffset
+	}
 	if a.plan.KubeAPILB > 0 {
 		a.reserveOffset(a.plan.KubeAPILB)
 	}
@@ -245,6 +275,16 @@ func (a *Allocator) buildReserved() {
 			a.reserved[addr] = struct{}{}
 		}
 	}
+}
+
+// offsetInPrefix returns addr's offset from the masked network address.
+func offsetInPrefix(prefix netip.Prefix, addr netip.Addr) (uint64, bool) {
+	if !prefix.Contains(addr) {
+		return 0, false
+	}
+	base := prefix.Masked().Addr().As4()
+	have := addr.As4()
+	return uint64(binary.BigEndian.Uint32(have[:]) - binary.BigEndian.Uint32(base[:])), true
 }
 
 // reserveOffset reserves an address by offset. Negative offsets count from the

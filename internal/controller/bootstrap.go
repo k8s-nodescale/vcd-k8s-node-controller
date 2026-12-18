@@ -34,6 +34,11 @@ type installationBootstrap struct {
 	// Terraform baseline says SSH is allowed. The value is the Terraform
 	// os_config.allowed_ssh_ips list, unchanged.
 	SSHAllowedSources []string `json:"sshAllowedSources,omitempty"`
+
+	Timezone      string                `json:"timezone,omitempty"`
+	SSSDConfigRef *infrav1.ConfigKeyRef `json:"sssdConfigRef,omitempty"`
+	SudoersGroups []string              `json:"sudoersGroups,omitempty"`
+	AccessGroups  []string              `json:"accessGroups,omitempty"`
 }
 
 // guestBootstrap is the resolved guest policy: the pool's spec with the
@@ -72,6 +77,10 @@ type guestBootstrap struct {
 	AptMirror              string
 	AptSuites              []string
 	AptComponents          []string
+	Timezone               string
+	SSSDConfig             string
+	SudoersGroups          []string
+	AccessGroups           []string
 }
 
 // effectiveBootstrap merges spec.bootstrap with the installation-wide defaults
@@ -111,6 +120,11 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 	containerd := copyContainerd(spec.Containerd)
 	apt := copyApt(spec.Apt)
 	caRef := copyRef(spec.CABundleRef)
+	timezone := strings.TrimSpace(spec.Timezone)
+	sssdRef := copyRef(spec.SSSDConfigRef)
+	sssdNamespace := poolNamespace
+	sudoersGroups := append([]string(nil), spec.SudoersGroups...)
+	accessGroups := append([]string(nil), spec.AccessGroups...)
 
 	if useInstallation {
 		def, err := r.readInstallationBootstrap(ctx)
@@ -132,6 +146,19 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		if caRef == nil && def.CABundleRef != nil {
 			caRef = copyRef(def.CABundleRef)
 			caNamespace = r.PodNamespace
+		}
+		if timezone == "" {
+			timezone = strings.TrimSpace(def.Timezone)
+		}
+		if sssdRef == nil && def.SSSDConfigRef != nil {
+			sssdRef = copyRef(def.SSSDConfigRef)
+			sssdNamespace = r.PodNamespace
+		}
+		if len(sudoersGroups) == 0 {
+			sudoersGroups = append([]string(nil), def.SudoersGroups...)
+		}
+		if len(accessGroups) == 0 {
+			accessGroups = append([]string(nil), def.AccessGroups...)
 		}
 		containerd = mergeContainerd(def.Containerd, containerd)
 		apt = mergeApt(def.Apt, apt)
@@ -161,6 +188,19 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		refKeys = value
 	}
 
+	var sssdConfig string
+	if sssdRef != nil {
+		value, err := r.readRef(ctx, sssdRef, sssdNamespace)
+		if err != nil {
+			return guestBootstrap{}, fmt.Errorf("spec.bootstrap.sssdConfigRef: %w", err)
+		}
+		if strings.TrimSpace(value) == "" {
+			return guestBootstrap{}, fmt.Errorf("spec.bootstrap.sssdConfigRef: %s/%s key %q is empty",
+				refNamespace(sssdRef, sssdNamespace), sssdRef.Name, sssdRef.Key)
+		}
+		sssdConfig = value
+	}
+
 	out := guestBootstrap{
 		OSUser:            spec.OSUser,
 		OSPasswordHash:    spec.OSPasswordHash,
@@ -184,6 +224,10 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		AptMirror:         aptMirror(apt),
 		AptSuites:         aptSuites(apt),
 		AptComponents:     aptComponents(apt),
+		Timezone:          timezone,
+		SSSDConfig:        sssdConfig,
+		SudoersGroups:     sudoersGroups,
+		AccessGroups:      accessGroups,
 	}
 	if containerd != nil {
 		out.ContainerdVersion = containerd.Version
@@ -437,6 +481,19 @@ func validateGuestPolicy(b infrav1.BootstrapConfig) string {
 			return fmt.Sprintf("spec.bootstrap.kernelModules: %q is not a module name", module)
 		}
 	}
+	if tz := strings.TrimSpace(b.Timezone); tz != "" && !validTimezone(tz) {
+		return fmt.Sprintf("spec.bootstrap.timezone: %q is not a valid time zone name", b.Timezone)
+	}
+	for _, group := range b.SudoersGroups {
+		if !validGroupName(group) {
+			return fmt.Sprintf("spec.bootstrap.sudoersGroups: %q is not a valid group name", group)
+		}
+	}
+	for _, group := range b.AccessGroups {
+		if !validAccessPrincipal(group) {
+			return fmt.Sprintf("spec.bootstrap.accessGroups: %q is not a valid user/group name", group)
+		}
+	}
 	if a := b.Apt; a != nil {
 		mirror := strings.TrimSpace(a.Mirror)
 		if mirror != "" {
@@ -474,6 +531,51 @@ func validateGuestPolicy(b infrav1.BootstrapConfig) string {
 		}
 	}
 	return ""
+}
+
+func validTimezone(tz string) bool {
+	if tz == "" || strings.HasPrefix(tz, "/") || strings.Contains(tz, "..") {
+		return false
+	}
+	for _, r := range tz {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '/', r == '_', r == '-', r == '+':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validGroupName(name string) bool {
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-', r == '@':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func validAccessPrincipal(name string) bool {
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-', r == '@', r == ' ':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func validSysctlKey(key string) bool {

@@ -16,7 +16,7 @@ log() { echo "[$(date -Is)] $*"; }
 fail=0
 
 check() { # mountpoint expected_device size_gb
-  local mnt="$1" want="$2" want_gb="$3" src have_gb
+  local mnt="$1" want="$2" want_gb="$3" src have_gb tolerance min_gb
   if ! src=$(findmnt -n -o SOURCE --target "$mnt" 2>/dev/null) || [[ -z "$src" ]]; then
     log "FAIL $mnt is not a mount point"
     fail=1
@@ -30,10 +30,23 @@ check() { # mountpoint expected_device size_gb
   have_gb=$(df -BG --output=size "$mnt" 2>/dev/null | tail -1 | tr -dc '0-9')
   if [[ -z "$have_gb" ]]; then
     log "WARN could not read the size of $mnt"
-  elif (( have_gb + 1 < want_gb )); then
-    log "FAIL $mnt is ${have_gb}G, expected about ${want_gb}G"
-    fail=1
-    return
+  else
+    # ext4 metadata loses about 2% of the nominal disk size; a 100G disk
+    # reports 98G and a 150G disk 147G. Allow 5% (at least 1G) instead of a
+    # fixed 1G tolerance, which rejected every larger disk.
+    tolerance=$(( want_gb / 20 ))
+    if (( tolerance < 1 )); then
+      tolerance=1
+    fi
+    min_gb=$(( want_gb - tolerance ))
+    if (( min_gb < 1 )); then
+      min_gb=1
+    fi
+    if (( have_gb < min_gb )); then
+      log "FAIL $mnt is ${have_gb}G, expected about ${want_gb}G (at least ${min_gb}G usable)"
+      fail=1
+      return
+    fi
   fi
   log "ok $mnt on $src (${have_gb}G)"
 }

@@ -368,6 +368,7 @@ func testPool(replicas int32) *infrav1.K8sWorkerPool {
 		},
 		Spec: infrav1.K8sWorkerPoolSpec{
 			Replicas:   replicas,
+			Rollout:    infrav1.RolloutPolicy{Strategy: infrav1.RolloutStrategyRolling},
 			NamePrefix: "pool",
 			Bootstrap: infrav1.BootstrapConfig{
 				OSUser:       "ubuntu",

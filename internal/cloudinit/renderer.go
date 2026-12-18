@@ -24,7 +24,7 @@ import (
 
 // RenderVersion is bumped whenever the rendered output changes in a way that
 // matters to a running guest. It is stamped into every generated file.
-const RenderVersion = "0.9.2"
+const RenderVersion = "0.10.1"
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
@@ -81,8 +81,19 @@ type Params struct {
 	// module alone.
 	SSHAuthorizedKeys []string
 	SSHAllowedSources []string
-	K8sVersion        string // apt version, e.g. "1.35.9-1.1"
-	K8sMinorRepo      string // e.g. "v1.35"
+	// Timezone is the guest system time zone; empty keeps the image default.
+	Timezone string
+	// SSSDConfig is the complete /etc/sssd/sssd.conf content. Empty leaves
+	// SSSD untouched; non-empty installs/enables SSSD and wires PAM/NSS.
+	SSSDConfig string
+	// SudoersGroups are group names granted passwordless sudo in
+	// /etc/sudoers.d/nodescale-groups.
+	SudoersGroups []string
+	// AccessGroups are user/group names added as "+:<name>:ALL" to
+	// /etc/security/access.conf.
+	AccessGroups []string
+	K8sVersion   string // apt version, e.g. "1.35.9-1.1"
+	K8sMinorRepo string // e.g. "v1.35"
 	// CriToolsVersion is the apt version of cri-tools (crictl), e.g.
 	// "1.35.0-1.1". Empty installs whatever the Kubernetes source carries; the
 	// Terraform baseline installs it from the release matrix, so a worker
@@ -267,6 +278,10 @@ func (r *Renderer) Render(p Params) (userData string, initscript string, err err
 	if p.ContainerdFullConfig != "" {
 		fullConfigFile = indentLines(strings.TrimSpace(p.ContainerdFullConfig), 6)
 	}
+	sssdConfigFile := ""
+	if p.SSSDConfig != "" {
+		sssdConfigFile = indentLines(strings.TrimSpace(p.SSSDConfig), 6)
+	}
 
 	var ud bytes.Buffer
 	if err := r.userDataTpl.Execute(&ud, struct {
@@ -280,9 +295,10 @@ func (r *Renderer) Render(p Params) (userData string, initscript string, err err
 		CACertFiles     []caFile
 		SysctlFile      string
 		FullConfigFile  string
+		SSSDConfigFile  string
 	}{p, r.stamp, indentLines(layout.String(), 6), indentLines(ensure.String(), 6),
 		indentLines(grow.String(), 6), indentLines(growData.String(), 6),
-		indentLines(ds.String(), 6), caFiles, sysctlFile, fullConfigFile}); err != nil {
+		indentLines(ds.String(), 6), caFiles, sysctlFile, fullConfigFile, sssdConfigFile}); err != nil {
 		return "", "", fmt.Errorf("render user-data: %w", err)
 	}
 	gz, err := base64Gzip(ud.Bytes())
@@ -313,6 +329,8 @@ func specHash8(p Params) string {
 		p.NodeName, p.NodeIP, p.CIDRPrefix, p.GatewayIP, p.NICName,
 		p.DNSServersJSON, p.OSUser, p.K8sVersion, p.K8sMinorRepo, p.JoinEndpoint,
 		p.K8sAptSource, p.K8sAptKeyURL, p.ContainerdVersion, p.CriToolsVersion,
+		p.Timezone, p.SSSDConfig, strings.Join(p.SudoersGroups, ","),
+		strings.Join(p.AccessGroups, ","),
 	} {
 		b.WriteString(f)
 		b.WriteByte('|')

@@ -420,8 +420,9 @@ func (r *WorkerPoolReconciler) reconcileRollout(ctx context.Context, pool *infra
 		return false, ctrl.Result{}, nil
 	}
 
-	// Manual strategy: only workers an operator opted in are touched.
-	if strings.EqualFold(pool.Spec.Rollout.Strategy, infrav1.RolloutStrategyManual) && len(pending) > 0 {
+	// Manual strategy (the safe default, including an empty field from an older
+	// CR): only workers an operator opted in are touched.
+	if !strings.EqualFold(pool.Spec.Rollout.Strategy, infrav1.RolloutStrategyRolling) && len(pending) > 0 {
 		allowed, err := r.resizeAllowed(ctx)
 		if err != nil {
 			return false, ctrl.Result{}, err

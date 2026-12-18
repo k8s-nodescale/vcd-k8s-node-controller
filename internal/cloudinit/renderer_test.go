@@ -254,6 +254,8 @@ func TestLayoutGateChecksEveryDisk(t *testing.T) {
 		`check "/var" "/dev/data1_vg/data1_lv" 10`,
 		`check "/var/lib" "/dev/data2_vg/data2_lv" 30`,
 		"findmnt",
+		"tolerance=$(( want_gb / 20 ))",
+		"have_gb < min_gb",
 		"refusing to join",
 	} {
 		if !strings.Contains(gate, want) {
@@ -387,6 +389,9 @@ func TestUserDataMatchesTheTerraformBaseline(t *testing.T) {
 	if !strings.Contains(ud, "rm -f /etc/netplan/50-cloud-init.yaml") ||
 		!strings.Contains(ud, "> /etc/netplan/01-netplan.yaml") {
 		t.Error("bootcmd does not own /etc/netplan/01-netplan.yaml")
+	}
+	if !strings.Contains(ud, "via: "+testParams().GatewayIP) {
+		t.Error("01-netplan.yaml does not route through Params.GatewayIP")
 	}
 	for _, p := range testParams().HostsLines {
 		if !strings.Contains(ud, p) {
@@ -622,6 +627,65 @@ func TestDeclaredAccountIDs(t *testing.T) {
 		if strings.Contains(ud, unwanted) {
 			t.Errorf("user-data with unset ids still contains %q", unwanted)
 		}
+	}
+}
+
+// Domain policy parity: timezone, SSSD config reference, sudoers/access groups
+// and crictl.yaml are rendered from the profile fields the Terraform+Ansible
+// baseline carries, and SSSD packages are installed by the prereq stage.
+func TestDomainPolicyAndCrictlRender(t *testing.T) {
+	p := testParams()
+	p.Timezone = "Europe/Moscow"
+	p.SSSDConfig = "[sssd]\nservices = nss, pam\ndomains = MSKMTS\n"
+	p.SudoersGroups = []string{"0000-dl-unixauth-l2paas"}
+	p.AccessGroups = []string{"0000-dl-unixauth-l2paas", "unixmws"}
+	ud, _ := mustRender(t, p)
+	files := userDataFiles(t, ud)
+	for _, want := range []string{
+		"runtime-endpoint: unix:///var/run/containerd/containerd.sock",
+		"image-endpoint: unix:///var/run/containerd/containerd.sock",
+		"timeout: 10",
+	} {
+		if !strings.Contains(files["/etc/crictl.yaml"], want) {
+			t.Errorf("crictl.yaml lacks %q:\n%s", want, files["/etc/crictl.yaml"])
+		}
+	}
+	if strings.Contains(files["/etc/crictl.yaml"], "log-level") {
+		t.Error("crictl.yaml must not contain log-level (invalid for cri-tools 1.28)")
+	}
+	if !strings.Contains(files["/etc/sudoers.d/nodescale-groups"], "%0000-dl-unixauth-l2paas ALL=(ALL:ALL) NOPASSWD: ALL") {
+		t.Errorf("sudoers group file = %q", files["/etc/sudoers.d/nodescale-groups"])
+	}
+	if !strings.Contains(files["/etc/sssd/sssd.conf"], "domains = MSKMTS") {
+		t.Errorf("sssd.conf was not written: %q", files["/etc/sssd/sssd.conf"])
+	}
+	for _, want := range []string{
+		"timedatectl set-timezone 'Europe/Moscow'",
+		"add_access 'ubuntu'",
+		"add_access '0000-dl-unixauth-l2paas'",
+		"add_access 'unixmws'",
+	} {
+		if !strings.Contains(ud, want) {
+			t.Errorf("user-data does not contain %q", want)
+		}
+	}
+	prereqs := files["/usr/local/sbin/k8s-node-prereqs.sh"]
+	for _, want := range []string{
+		"apt-mark hold cri-tools",
+		"apt-get install -y chrony",
+		"systemctl restart chrony",
+		"apt-get install -y sssd libnss-sss libpam-sss",
+		"pam-auth-update --enable sss",
+		"systemctl restart sssd",
+		"mkdir -p /etc/containerd",
+	} {
+		if !strings.Contains(prereqs, want) {
+			t.Errorf("prereqs script does not contain %q", want)
+		}
+	}
+	// The containerd config must not be redirected into a missing directory.
+	if strings.Index(prereqs, "mkdir -p /etc/containerd") > strings.Index(prereqs, "containerd config default > /etc/containerd/config.toml") {
+		t.Error("mkdir -p /etc/containerd must precede containerd config default")
 	}
 }
 

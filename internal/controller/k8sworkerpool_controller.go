@@ -910,10 +910,11 @@ func placementForSpec(pool *infrav1.K8sWorkerPool, platform string, spec infrav1
 	}
 	if v := pool.Spec.VSphere; v != nil {
 		// The guest network is derived the same way the renderer derives it:
-		// the gateway is the first host of the subnet and the prefix is the
-		// one that subnet declares, so the placement cannot disagree with the
-		// user-data the guest is given. The interface name and the resolvers
-		// are the bootstrap ones, shared with vCD.
+		// the gateway is spec.ipPlan.gateway when set and the first host of the
+		// subnet otherwise, and the prefix is the one that subnet declares, so
+		// the placement cannot disagree with the user-data the guest is given.
+		// The interface name and the resolvers are the bootstrap ones, shared
+		// with vCD.
 		prefix, _ := strconv.Atoi(cidrPrefix(pool.Spec.IPPlan.CIDR))
 		pl.VSphere = &cloud.VSpherePlacement{
 			Datacenter:   v.Datacenter,
@@ -924,7 +925,7 @@ func placementForSpec(pool *infrav1.K8sWorkerPool, platform string, spec infrav1
 			Folder:       v.Folder,
 			Host:         v.Host,
 			NICName:      spec.NICName,
-			Gateway:      gatewayIP(pool.Spec.IPPlan.CIDR),
+			Gateway:      poolGatewayIP(pool.Spec.IPPlan),
 			DNSServers:   spec.DNS,
 			PrefixLen:    prefix,
 		}
@@ -1366,7 +1367,7 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		NodeNameLower:          strings.ToLower(name),
 		NodeIP:                 ip,
 		CIDRPrefix:             cidrPrefix(pool.Spec.IPPlan.CIDR),
-		GatewayIP:              gatewayIP(pool.Spec.IPPlan.CIDR),
+		GatewayIP:              poolGatewayIP(pool.Spec.IPPlan),
 		NICName:                guest.NICName,
 		DNSServersJSON:         string(dnsJSON),
 		DNSServersLine:         strings.Join(guest.DNS, " "),
@@ -1399,6 +1400,10 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		AptMirror:              guest.AptMirror,
 		AptSuites:              guest.AptSuites,
 		AptComponents:          guest.AptComponents,
+		Timezone:               guest.Timezone,
+		SSSDConfig:             guest.SSSDConfig,
+		SudoersGroups:          guest.SudoersGroups,
+		AccessGroups:           guest.AccessGroups,
 	})
 	if err != nil {
 		return release(fmt.Errorf("render bootstrap for %s: %w", name, err))
@@ -1659,6 +1664,7 @@ func buildJoinCommand(endpoint, token, caHash string) (string, error) {
 func toIPAMPlan(p infrav1.IPPlan) ipam.Plan {
 	return ipam.Plan{
 		CIDR:         p.CIDR,
+		Gateway:      p.Gateway,
 		VMIPOffset:   p.VMIPOffset,
 		MNodeOffset:  p.MNodeOffset,
 		WNodeOffset:  p.WNodeOffset,
@@ -1764,6 +1770,15 @@ func cidrPrefix(cidr string) string {
 		return ""
 	}
 	return strconv.Itoa(p.Bits())
+}
+
+// poolGatewayIP returns the configured gateway, or the historical first-host
+// default when spec.ipPlan.gateway is empty.
+func poolGatewayIP(p infrav1.IPPlan) string {
+	if gw := strings.TrimSpace(p.Gateway); gw != "" {
+		return gw
+	}
+	return gatewayIP(p.CIDR)
 }
 
 func gatewayIP(cidr string) string {

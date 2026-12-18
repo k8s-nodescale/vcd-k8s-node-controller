@@ -126,6 +126,49 @@ func TestPlacementForMapsThePool(t *testing.T) {
 	}
 }
 
+// An explicit ipPlan.gateway wins over the historical first-host default in
+// both the vSphere placement (guestinfo metadata) and the rendered user-data.
+func TestPlacementForUsesExplicitGateway(t *testing.T) {
+	pool := testPool(1)
+	pool.Spec.Provider = cloud.ProviderVSphere
+	pool.Spec.VCD = nil
+	pool.Spec.VSphere = &infrav1.VSphereRef{
+		Datacenter: "MSK_Dev_DC", Cluster: "mskdev",
+		Folder:    "/HUB Infrastructure/dev/k8s-test-lab",
+		Datastore: "99DOR13_DEV_NFS_L11",
+		Network:   "Avantage_VL_DEV_MGMT_CNO-330",
+	}
+	pool.Spec.IPPlan.Gateway = "192.168.100.254"
+
+	pl := placementForSpec(pool, cloud.ProviderVSphere, pool.Spec.Bootstrap)
+	if pl.VSphere == nil || pl.VSphere.Gateway != "192.168.100.254" {
+		t.Fatalf("placement gateway = %#v, want 192.168.100.254", pl.VSphere)
+	}
+
+	// Reconcile renders the same gateway into the guest user-data.
+	ctx := context.Background()
+	fc := &fakeCloud{}
+	fk := &fakeKube{nodes: readyNodes("pool-wrk-01")}
+	r := newTestReconciler(t, fc, fk, pool)
+	r.Platform = cloud.ProviderVSphere
+	if _, err := r.Reconcile(ctx, requestFor(pool)); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if len(fc.created) != 1 {
+		t.Fatalf("created %d VMs, want 1", len(fc.created))
+	}
+	if !strings.Contains(fc.created[0].UserData, "via: 192.168.100.254") {
+		t.Fatalf("user-data does not route through the explicit gateway:\n%s", fc.created[0].UserData)
+	}
+
+	// Clearing it restores the first-host derivation.
+	pool.Spec.IPPlan.Gateway = ""
+	pl = placementForSpec(pool, cloud.ProviderVSphere, pool.Spec.Bootstrap)
+	if pl.VSphere == nil || pl.VSphere.Gateway != "192.168.100.1" {
+		t.Fatalf("fallback gateway = %#v, want 192.168.100.1", pl.VSphere)
+	}
+}
+
 // The folder root is the boundary vCenter grants the account. The provider
 // checks the resolved inventory path; validateSpec reports it before the first
 // call, and accepts the path written with or without the datacenter prefix.

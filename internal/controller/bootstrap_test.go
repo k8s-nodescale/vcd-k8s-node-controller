@@ -162,6 +162,29 @@ func TestValidateGuestPolicy(t *testing.T) {
 			}},
 			want: "not an endpoint",
 		},
+		{
+			name: "valid timezone and groups",
+			in: infrav1.BootstrapConfig{
+				Timezone:      "Europe/Moscow",
+				SudoersGroups: []string{"0000-dl-unixauth-l2paas"},
+				AccessGroups:  []string{"0000-dl-unixauth-l2paas", "unixmws", "0000 G Unix Admin"},
+			},
+		},
+		{
+			name: "timezone with a shell quote",
+			in:   infrav1.BootstrapConfig{Timezone: "Europe/Moscow'; touch /tmp/x"},
+			want: "spec.bootstrap.timezone",
+		},
+		{
+			name: "sudoers group with whitespace",
+			in:   infrav1.BootstrapConfig{SudoersGroups: []string{"bad group"}},
+			want: "spec.bootstrap.sudoersGroups",
+		},
+		{
+			name: "access group with colon",
+			in:   infrav1.BootstrapConfig{AccessGroups: []string{"bad:group"}},
+			want: "spec.bootstrap.accessGroups",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -573,5 +596,39 @@ func TestPoolReferencesDefaultToTheControllerNamespace(t *testing.T) {
 	}
 	if len(got.SSHAuthorizedKeys) != 1 || got.SSHAuthorizedKeys[0] != "ssh-ed25519 AAAAOTHER other@example.com" {
 		t.Fatalf("keys = %#v, want the pool namespace's Secret", got.SSHAuthorizedKeys)
+	}
+}
+
+func TestEffectiveBootstrapReadsSSSDConfigRef(t *testing.T) {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sssd-config", Namespace: "nodescale-system"},
+		Data:       map[string][]byte{"sssd.conf": []byte("[sssd]\nservices = nss, pam\ndomains = MSKMTS\n")},
+	}
+	r := bootstrapReconciler(t, secret, installationConfigMap(t, ""))
+	pool := bootstrapPool(infrav1.BootstrapConfig{
+		Timezone:      "Europe/Moscow",
+		SSSDConfigRef: &infrav1.ConfigKeyRef{Kind: "Secret", Name: "sssd-config", Key: "sssd.conf"},
+		SudoersGroups: []string{"0000-dl-unixauth-l2paas"},
+		AccessGroups:  []string{"unixmws"},
+	})
+	pool.Namespace = ""
+	got, err := r.effectiveBootstrap(context.Background(), pool)
+	if err != nil {
+		t.Fatalf("effectiveBootstrap: %v", err)
+	}
+	if got.Timezone != "Europe/Moscow" || !strings.Contains(got.SSSDConfig, "domains = MSKMTS") {
+		t.Fatalf("timezone=%q sssd=%q", got.Timezone, got.SSSDConfig)
+	}
+	if len(got.SudoersGroups) != 1 || len(got.AccessGroups) != 1 {
+		t.Fatalf("groups = %v / %v", got.SudoersGroups, got.AccessGroups)
+	}
+
+	missing := bootstrapPool(infrav1.BootstrapConfig{
+		SSSDConfigRef: &infrav1.ConfigKeyRef{Kind: "Secret", Name: "missing", Key: "sssd.conf"},
+	})
+	missing.Namespace = ""
+	if _, err := r.effectiveBootstrap(context.Background(), missing); err == nil ||
+		!strings.Contains(err.Error(), "spec.bootstrap.sssdConfigRef") {
+		t.Fatalf("err = %v, want it to name spec.bootstrap.sssdConfigRef", err)
 	}
 }

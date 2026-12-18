@@ -2,6 +2,7 @@ package ipam
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -309,5 +310,51 @@ func TestLedgerFreeIsSortedNumerically(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("Free = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestExplicitGatewayIsReserved(t *testing.T) {
+	plan := basePlan()
+	plan.Gateway = "192.168.100.254"
+	a, err := New(plan, Ledger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ {
+		ip, err := a.Allocate()
+		if err != nil {
+			break
+		}
+		if ip == "192.168.100.254" {
+			t.Fatal("allocated the explicit gateway")
+		}
+	}
+}
+
+func TestValidateRejectsAnUnusableGateway(t *testing.T) {
+	cases := []struct {
+		name    string
+		gateway string
+		want    string
+	}{
+		{name: "outside the CIDR", gateway: "10.0.0.1", want: "outside"},
+		{name: "network address", gateway: "192.168.100.0", want: "network or broadcast"},
+		{name: "broadcast address", gateway: "192.168.100.255", want: "network or broadcast"},
+		{name: "inside the worker window", gateway: "192.168.100.10", want: "inside the worker window"},
+		{name: "not an address", gateway: "gateway", want: "not an IPv4"},
+		{name: "IPv6", gateway: "2001:db8::1", want: "not an IPv4"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := basePlan()
+			plan.Gateway = tc.gateway
+			err := Validate(plan)
+			if err == nil {
+				t.Fatalf("Validate accepted gateway %q", tc.gateway)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %q, want it to contain %q", err, tc.want)
+			}
+		})
 	}
 }
