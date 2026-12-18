@@ -78,21 +78,15 @@ ui:
 
 Create the two UI Secrets as shown in Installation, then open
 `https://<ingress-host>/nodescale-ui/` and sign in with an account from
-`users.yaml` (`admins` can change the pool, `viewers` are read-only). Example
-page content:
+`users.yaml` (`admins` can change the pool, `viewers` are read-only).
 
-| Area | What it shows | Available actions |
-|---|---|---|
-| Pool header | `<pool-name>`, replicas `3/3`, phase `Idle`, `Ready=True/Converged` | — |
-| Flavor / disks | `8 vCPU`, `16384 MB`, `100 GB` OS, data mounts and resize progress | apply flavor, resize disks |
-| Replicas | desired `3`, observed `3`, ready `3` | set replicas, delete named worker |
-| OS profile | `<profile-name>`, Kubernetes/containerd/pause versions, drift warning | reconcile profile (only with `spec.profileReconcile.allow=true`) |
-| Capacity | CPU, memory, storage bars, datastore list, pod-network budget | refresh, toggle preflight, set `cpuPerCore` |
-| Workers | `<worker-name>`, node state, IP, phase, message | delete/remove a named worker |
+![Management UI example (generic placeholders)](docs/management-ui-example.png)
 
-No environment-specific names or labels are required; replace
+*Example management UI with generic placeholders only: pool flavor/disks,
+replica controls, OS profile, capacity bars, and the workers table with
+per-worker phase, CPU/memory/disk usage and actions. Replace
 `<ingress-host>`, `<pool-name>`, `<profile-name>` and `<worker-name>` with your
-own values. For password reset and enabling/disabling the UI, see How-to.
+own values. For password reset and enabling/disabling the UI, see How-to.*
 
 </details>
 
