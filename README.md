@@ -925,6 +925,169 @@ to newly created/recreated VMs.
 </details>
 
 <details>
+<summary><b>Enable the management UI and expose it outside the cluster</b></summary>
+
+**1. Create the UI Secrets (the chart creates none)**
+
+```bash
+cat > users.yaml <<'EOF'
+admins:
+  - username: admin
+    passwordHash: "$(htpasswd -nB admin | cut -d: -f2)"
+viewers:
+  - username: viewer
+    passwordHash: "$(htpasswd -nB viewer | cut -d: -f2)"
+EOF
+
+kubectl -n nodescale-system create secret generic nodescale-ui-auth \
+  --from-file=users.yaml=users.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl -n nodescale-system create secret generic nodescale-ui-initial-passwords \
+  --from-literal=passwords='admin: <admin-password>
+viewer: <viewer-password>' \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# read once, then delete
+kubectl -n nodescale-system get secret nodescale-ui-initial-passwords \
+  -o jsonpath='{.data.passwords}' | base64 -d
+kubectl -n nodescale-system delete secret nodescale-ui-initial-passwords
+```
+
+**2. Enable the UI and the Ingress**
+
+The chart deploys the UI as a second container in the controller Pod and creates:
+
+- Service `nodescale-ui` (default `ClusterIP`, port `80` -> UI container port `ui`)
+- Ingress `nodescale-ui` when `ui.ingress.enabled=true` (default class `nginx`,
+  path `/nodescale-ui`)
+
+For a host-based Ingress with TLS:
+
+```bash
+# certificate for <ui-host>; required only when ui.ingress.tls.secretName is set
+kubectl -n nodescale-system create secret tls '<tls-secret>' \
+  --cert=ui.crt --key=ui.key \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+  --version 1.6.1 \
+  --namespace nodescale-system \
+  --reuse-values \
+  --set ui.enabled=true \
+  --set ui.auth.enabled=true \
+  --set ui.auth.secretName=nodescale-ui-auth \
+  --set ui.auth.key=users.yaml \
+  --set ui.ingress.enabled=true \
+  --set ui.ingress.className=nginx \
+  --set ui.ingress.host='<ui-host>' \
+  --set ui.ingress.path=/nodescale-ui \
+  --set ui.ingress.tls.secretName='<tls-secret>' \
+  --set ui.ingress.tls.redirect=false
+
+kubectl -n nodescale-system rollout status deploy/vcd-nodescale
+```
+
+`ui.ingress.host` must match the DNS name (and the certificate). Leave
+`ui.ingress.tls.secretName` empty for plain HTTP (or the ingress controller's
+own default certificate); if you change `ui.ingress.path`, also set
+`ui.pathPrefix` to the same value. `ui.ingress.tls.redirect=true` adds the
+`ssl-redirect` annotation for a standard TLS endpoint; keep it `false` behind
+NodePorts where the redirect could drop the HTTPS node port.
+
+**3. Publish the endpoint outside the cluster**
+
+Check what was rendered:
+
+```bash
+kubectl -n nodescale-system get pods -l app.kubernetes.io/name=vcd-nodescale -o wide
+kubectl -n nodescale-system get svc nodescale-ui
+kubectl -n nodescale-system get ingress nodescale-ui -o yaml
+```
+
+- **LoadBalancer / external Ingress address:** point DNS `<ui-host>` at the
+  ingress controller's external address and open:
+
+  ```text
+  https://<ui-host>/nodescale-ui/
+  ```
+
+  If the ingress controller is NodePort-only, find its HTTP/HTTPS node ports and
+  use any node address:
+
+  ```bash
+  kubectl -n <ingress-namespace> get svc <ingress-controller-service>
+  # open: http://<node-ip>:<http-node-port>/nodescale-ui/
+  # or:   https://<node-ip>:<https-node-port>/nodescale-ui/  (certificate for <ui-host>)
+  ```
+
+- **Catch-all host (no DNS name required):** set `--set ui.ingress.host=''` (and
+  no `tls.secretName`, unless the controller provides a default certificate).
+  The Ingress answers on any name that reaches the ingress controller:
+
+  ```text
+  http://<ingress-address>/nodescale-ui/
+  ```
+
+- **Without an Ingress controller (NodePort):**
+
+  ```bash
+  helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+    --version 1.6.1 --namespace nodescale-system --reuse-values \
+    --set ui.enabled=true \
+    --set ui.ingress.enabled=false \
+    --set ui.service.type=NodePort
+
+  kubectl -n nodescale-system get svc nodescale-ui \
+    -o jsonpath='{.spec.type}{"\t"}{.spec.ports[0].port}{"\t"}{.spec.ports[0].nodePort}{"\n"}'
+  # open http://<node-ip>:<node-port>/nodescale-ui/
+  ```
+
+  `ui.service.type=LoadBalancer` works too when the cluster has a load-balancer
+  implementation; read the external address from
+  `kubectl -n nodescale-system get svc nodescale-ui`.
+
+- **Temporary local tunnel (not published):**
+
+  ```bash
+  kubectl -n nodescale-system port-forward svc/nodescale-ui 8090:80
+  # open http://localhost:8090/nodescale-ui/
+  ```
+
+Open the endpoint from an outside network only after the ingress controller's
+HTTP/HTTPS NodePorts or load balancer are reachable from that network (firewall
+rule). To restrict access, add an ingress annotation in chart values, for
+example:
+
+```yaml
+ui:
+  ingress:
+    annotations:
+      nginx.ingress.kubernetes.io/whitelist-source-range: "<allowed-cidr>"
+```
+
+**4. Verify and disable**
+
+```bash
+kubectl -n nodescale-system logs deploy/vcd-nodescale -c ui --tail=50
+curl -skI https://<ui-host>/nodescale-ui/ | head -n 1
+```
+
+The login uses the accounts from `users.yaml` (`admins` may change the pool,
+`viewers` are read-only). To remove the UI container, Service and Ingress:
+
+```bash
+helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+  --version 1.6.1 --namespace nodescale-system --reuse-values \
+  --set ui.enabled=false
+```
+
+The chart does not create or delete the UI Secrets; delete
+`nodescale-ui-auth` by hand if you no longer need the accounts.
+
+</details>
+
+<details>
 <summary><b>Rotate platform credentials or reset the UI password</b></summary>
 
 The controller reads platform credentials from environment variables, so update
@@ -975,14 +1138,8 @@ kubectl -n "$NS" create secret generic "$SECRET" \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-Enable the UI with `--set ui.enabled=true` (and provide the UI Secrets from
-Installation). With ingress enabled it is served under `/nodescale-ui`; for a
-quick local check:
-
-```bash
-kubectl -n nodescale-system port-forward svc/nodescale-ui 8090:80
-# open http://localhost:8090/nodescale-ui/
-```
+To enable the UI, create its Secrets, publish an Ingress/NodePort endpoint and
+verify access, see "Enable the management UI and expose it outside the cluster".
 
 </details>
 
