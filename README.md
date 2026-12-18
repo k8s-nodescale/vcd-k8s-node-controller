@@ -10,7 +10,62 @@ compute-spec changes. It also manages the worker IP plan, guest bootstrap and
 profile policy, capacity pre-flight and pool status. One installation serves one
 platform: `vcd` or `vsphere`.
 
+<details>
+<summary><b>Features</b></summary>
+
+- **Declarative CRDs:** cluster-scoped `K8sWorkerPool` and immutable
+  `K8sWorkerProfile`; pools reference a profile by `spec.profileRef`. CRD
+  defaults are safe: `rollout.strategy: Manual`, `reconciliation.policy: Notify`,
+  `profileReconcile.allow: false`, `scaleDown.minReplicas: 1`,
+  `capacity.preflight: true`.
+- **Worker lifecycle:** scale-out with bootstrap token and cloud-init join,
+  adoption of existing `<namePrefix>-wrk-*` workers, scale-in, named deletion
+  (`scaleDown.deleteWorkers`), rolling replacement
+  (`k8s-nodescale.github.io/replace-worker`), PDB-aware drain with escalation
+  after `drainTimeout` or `waitForPDB`, node-local-volume guard with pool/per-node
+  force, last-worker guard (`minReplicas: 0` + `allowLastWorker`), and
+  break-glass finalizer guard for deletion of the pool object.
+- **IP plan / IPAM:** Terraform `ip_plan` compatibility, non-negative
+  `vmIPOffset`, explicit `ipPlan.gateway` with first-host fallback (validated and
+  reserved, never shifted by `vmIPOffset`), address windows and `nodeCount`,
+  infrastructure reservations, persistent ledger, lowest-free-ordinal
+  allocation, and IP conflict avoidance.
+- **Platform providers:** vCD (`govcd` catalog clone, guest customization,
+  NSX-V ingress pool membership add/remove; NSX-T is not implemented and is
+  rejected) and vSphere (clone, SCSI bus/unit disk addressing,
+  `coresPerSocket`, datacenter/cluster/resource pool/folder/datastore/network
+  placement, optional ESXi host pin, `guestinfo` cloud-init, compute-cluster and
+  datastore capacity).
+- **Guest bootstrap and profiles:** containerd configuration (1.x/2.x layouts,
+  sandbox image, mirrors, TLS), pinned Kubernetes and cri-tools versions,
+  apt/Kubernetes source and key, custom CA bundle, NTP/chrony, timezone,
+  SSSD/domain auth, sudoers and access groups, sysctls, kernel modules, SSH
+  keys/allow sources, and installation-wide `nodescale-bootstrap` ConfigMap
+  defaults; `spec.join.labels`/`spec.join.taints` apply node attributes;
+  profile drift detection and gated one-by-one profile reconcile.
+- **Drift and recovery:** `Notify` or `AutoHeal` (bounded retries and backoff),
+  missing slots stay reserved, lost Node power-cycle heal, and provisioning
+  timeout watchdog.
+- **Capacity and resize:** quota and physical capacity models, batch scale-up
+  charging, vSphere `capacity.cpuPerCore` overcommit assumption, single-host or
+  whole-cluster scope (follows `spec.vsphere.host`), capacity snapshot in
+  `status` (CPU, memory, storage, datastores, pod network), and Manual or
+  Rolling compute-spec changes with in-place growth, recreate for shrink/template
+  changes, `maxUnavailable`, order, pause-on-failure, timeouts and disk resize
+  progress.
+- **Operations and UI:** optional management UI with admin/viewer auth, pool
+  overview, replica/flavor/disk changes, named removal, profile reconcile gate,
+  capacity refresh, preflight and `cpuPerCore` controls; Helm chart with CRDs,
+  RBAC, platform-specific credential Secret references, bootstrap ConfigMap,
+  and control-plane placement defaults; Kyverno protection examples in
+  `docs/kyverno-admission-policy.md`.
+
+</details>
+
 ## Installation
+
+`K8sWorkerPool` and `K8sWorkerProfile` are **cluster-scoped**: they have no
+`metadata.namespace`, and `kubectl` commands for them take no `-n`.
 
 An installation serves exactly one platform. The chart defaults the controller
 Deployment to the control plane even when installed without Ansible:
@@ -401,6 +456,8 @@ Harbor. Once enabled, manage worker count and worker LB membership through the
 
 ## How to
 
+`<pool>` is the cluster-scoped `K8sWorkerPool` name; do not pass `-n`.
+
 <details>
 <summary><b>Change worker count (scale out / scale in)</b></summary>
 
@@ -424,6 +481,43 @@ kubectl get k8sworkerpool '<pool>' \
 Lowering `replicas` removes the highest-ordinal worker, never below
 `scaleDown.minReplicas` (default `1`). To empty the pool deliberately:
 `scaleDown.minReplicas: 0` plus `scaleDown.allowLastWorker: true`.
+
+</details>
+
+<details>
+<summary><b>Scale the pool to zero and back</b></summary>
+
+Check that the controller itself runs on control-plane nodes, not on a pool
+worker; the last-worker guard refuses to delete the node it runs on.
+
+```bash
+kubectl -n nodescale-system get pods -o wide
+```
+
+Then allow emptying the pool and set `replicas: 0`:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{
+  "scaleDown":{"minReplicas":0,"allowLastWorker":true},
+  "replicas":0
+}}'
+```
+
+Every pod on the last worker is evicted, workloads/ingress go down, and scaling
+back up is a cold start (new VMs, cloud-init and joins). Scale back up:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"replicas":2}}'
+
+# restore the safe floor afterwards
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{
+  "scaleDown":{"minReplicas":1,"allowLastWorker":false}
+}}'
+```
+
+A worker holding `hostPath`/local PVs is still refused unless
+`scaleDown.force` or `force-delete=true` accepts the data loss. A PDB is
+bypassed after `scaleDown.drainTimeout` unless `scaleDown.waitForPDB: true`.
 
 </details>
 
@@ -465,6 +559,76 @@ Withdraw before deletion starts:
 ```bash
 kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker-
 ```
+
+</details>
+
+<details>
+<summary><b>Resize flavor and disks (Manual or Rolling rollout)</b></summary>
+
+Change `spec.flavor` to the desired shape:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"flavor":{
+  "cpus":8,"memoryMB":16384,"osDiskGB":100
+}}}'
+```
+
+Data disks are addressed by SCSI `busNumber`/`unitNumber`; send the complete
+existing disk list and raise only `sizeGB` (keep `mount`, `busType`, `busNumber`
+and `unitNumber` identical):
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"flavor":{"disks":[
+  {"sizeGB":80,"mount":"/var","busType":"paravirtual","busNumber":0,"unitNumber":1},
+  {"sizeGB":120,"mount":"/var/lib","busType":"paravirtual","busNumber":0,"unitNumber":2}
+]}}}'
+```
+
+Under the default `rollout.strategy: Manual`, only workers opted in with an
+annotation are resized. Set the desired flavor first, then annotate each worker
+when its maintenance window is open:
+
+```bash
+kubectl annotate node '<node-name>' k8s-nodescale.github.io/resize=allow --overwrite
+
+# withdraw the opt-in for a worker not yet started
+kubectl annotate node '<node-name>' k8s-nodescale.github.io/resize=allow-
+```
+
+Under `Rolling`, every worker whose flavor differs from `spec.flavor` is rolled
+automatically in batches:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"rollout":{
+  "strategy":"Rolling","maxUnavailable":1,"order":"Descending","pauseOnFailure":true
+}}}'
+```
+
+A grow applies in place; a shrink or a changed `spec.flavor.template` recreates
+the worker in place (its data does not survive a recreate). A disk larger than
+the spec is reported as `DiskLargerThanSpec` and is not auto-repaired; raise the
+spec or shrink it manually.
+
+Watch progress:
+
+```bash
+kubectl get k8sworkerpool '<pool>' \
+  -o jsonpath='{.status.rollout.phase}{"\t"}{.status.rollout.message}{"\n"}'
+
+kubectl get k8sworkerpool '<pool>' -o json | jq -r \
+  '.status.nodes | to_entries[] | "\(.key)\t\(.value.name)\t\(.value.phase)\t\(.value.resize.phase // "")\t\(.value.resize.message // "")"'
+```
+
+When a resize step is `Failed`, fix the cause and clear that node's resize state
+so the next pass retries it (the index is the position in `status.nodes`):
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --subresource=status --type=json \
+  -p '[{"op":"remove","path":"/status/nodes/<index>/resize"}]'
+```
+
+A failed worker can also be removed with `scaleDown.deleteWorkers`, as described
+in "Delete one named worker".
 
 </details>
 
@@ -531,6 +695,113 @@ kubectl patch k8sworkerpool '<pool>' --type=merge \
 
 AutoHeal only recreates a slot whose VM disappeared; an explicit removal
 (`deleteWorkers` or scale-in) always wins and is not resurrected.
+
+</details>
+
+<details>
+<summary><b>Recover a Missing, Failed or stuck worker</b></summary>
+
+Inspect each slot's phase and message:
+
+```bash
+kubectl get k8sworkerpool '<pool>' \
+  -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.ip}{"\t"}{.message}{"\n"}{end}'
+```
+
+- **`Missing`** — the VM disappeared outside the controller; under `Notify` the
+  slot and its address stay reserved and nothing is created. Either enable
+  `AutoHeal` so the same name/address is recreated in place, or write the slot
+  off with a named deletion:
+
+  ```bash
+  kubectl patch k8sworkerpool '<pool>' --type=merge \
+    -p '{"spec":{"scaleDown":{"deleteWorkers":["<worker-name>"]}}}'
+  ```
+
+  If it is the last worker, the last-worker guard applies; use
+  `minReplicas: 0` + `allowLastWorker: true` or raise `replicas` first.
+
+- **`Failed` / provisioning timeout** — a VM that never registers a Node (or
+  whose Node never becomes Ready) is parked after `spec.provisioning.timeout`
+  (default `15m`), with the VM kept for inspection. Fix the guest or template,
+  then remove it with `deleteWorkers`; a late Node registration still promotes
+  it to `Ready`. Raise the window only for a known-slow template:
+
+  ```bash
+  kubectl patch k8sworkerpool '<pool>' --type=merge \
+    -p '{"spec":{"provisioning":{"timeout":"30m"}}}'
+  ```
+
+- **`Queued`** — no VM exists; waiting for capacity. Scale-in or
+  `deleteWorkers` drops the slot and releases its address without a cloud call.
+
+- **Failed drain** — fix the blocker (`waitForPDB`, local volumes, attached
+  volume) or use the force options in "Force-delete a node...". Withdrawing a
+  pending `deleteWorkers` entry or `replace-worker` annotation uncordons the
+  worker if the removal has not passed `Draining`; a worker already `Deleting`
+  finishes.
+
+</details>
+
+<details>
+<summary><b>Update guest bootstrap, CA bundle, SSSD or SSH keys</b></summary>
+
+Changes apply to newly created/recreated workers; existing workers keep the
+configuration they booted with.
+
+Installation-wide defaults live in the `nodescale-bootstrap` ConfigMap (or the
+chart's `bootstrap.defaults` values):
+
+```bash
+kubectl -n nodescale-system edit configmap nodescale-bootstrap
+```
+
+Corporate CA and SSSD objects referenced by the profile (`<prefix>-ca-bundle`
+key `ca-bundle.pem`, `<prefix>-sssd` key `sssd.conf`) can be updated in place:
+
+```bash
+kubectl -n nodescale-system create configmap '<prefix>-ca-bundle' \
+  --from-file=ca-bundle.pem=/path/to/ca-bundle.pem \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl -n nodescale-system create secret generic '<prefix>-sssd' \
+  --from-file=sssd.conf=/path/to/sssd.conf \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+`sshAuthorizedKeysRef` points at a ConfigMap or Secret key with one public key
+per line; rotate the store without editing the pool. The keys are still embedded
+in the cloud-init user-data of the next worker.
+
+To change profile fields (`osUser`, versions, sysctls, mirrors, CA/SSSD refs,
+etc.) create a new immutable `K8sWorkerProfile` and follow "Point the pool at a
+new profile". To apply updated defaults/CA/SSSD to one existing worker, replace
+it:
+
+```bash
+kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker=true --overwrite
+```
+
+</details>
+
+<details>
+<summary><b>Configure ingress pool membership (vCD NSX-V)</b></summary>
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"ingressPool":{
+  "type":"nsxv","edge":"<edge-gateway>","name":"<server-pool>","port":30080
+}}}'
+```
+
+`port` is the node port the edge forwards to (not the virtual-server port).
+Workers are added when their Node becomes Ready and removed before a drain.
+`type: nsxt` is not implemented and is rejected; on vSphere the controller does
+not manage an ingress pool. Check events:
+
+```bash
+kubectl get events --field-selector involvedObject.name='<pool>' \
+  --sort-by=.lastTimestamp | grep IngressPool
+```
 
 </details>
 
@@ -641,6 +912,68 @@ to newly created/recreated VMs.
 </details>
 
 <details>
+<summary><b>Rotate platform credentials or reset the UI password</b></summary>
+
+The controller reads platform credentials from environment variables, so update
+the Secret and restart the Deployment:
+
+```bash
+# vCD: same keys as installation (url, user, password, org, vdc, insecure)
+kubectl -n nodescale-system create secret generic vcd-credentials \
+  --from-literal=url='https://iaas.cloud.mts.ru/api' \
+  --from-literal=user='<new-user>' --from-literal=password='<new-password>' \
+  --from-literal=org='<organization>' --from-literal=vdc='<vdc>' \
+  --from-literal=insecure='true' \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# vSphere: vsphere-credentials with url, user, password, insecure
+# kubectl -n nodescale-system create secret generic vsphere-credentials \
+#   --from-literal=url=... --from-literal=user=... \
+#   --from-literal=password=... --from-literal=insecure=true ...
+
+kubectl -n nodescale-system rollout restart deploy/vcd-nodescale
+kubectl -n nodescale-system rollout status deploy/vcd-nodescale
+```
+
+The management UI accounts live in the `nodescale-ui-auth` Secret's
+`users.yaml` key (`admins`/`viewers`, bcrypt hashes). The sidecar re-reads it
+within `ui.auth.refreshInterval` (default `60s`), without a restart; every
+existing session ends because the cookie signing key derives from the file:
+
+```bash
+NS=nodescale-system
+SECRET=nodescale-ui-auth
+USER=admin
+HASH=$(htpasswd -nbB "$USER" 'new-password' | cut -d: -f2)
+
+kubectl -n "$NS" get secret "$SECRET" \
+  -o jsonpath='{.data.users\.yaml}' | base64 -d > /tmp/users.yaml
+python3 - "$USER" "$HASH" <<'PYINNER'
+import sys, re, pathlib
+user, h = sys.argv[1], sys.argv[2]
+p = pathlib.Path("/tmp/users.yaml")
+t = p.read_text()
+t = re.sub(r"(- username: %s\n\s+passwordHash: )\S+" % re.escape(user), r"\g<1>" + h, t)
+p.write_text(t)
+PYINNER
+
+kubectl -n "$NS" create secret generic "$SECRET" \
+  --from-file=users.yaml=/tmp/users.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Enable the UI with `--set ui.enabled=true` (and provide the UI Secrets from
+Installation). With ingress enabled it is served under `/nodescale-ui`; for a
+quick local check:
+
+```bash
+kubectl -n nodescale-system port-forward svc/nodescale-ui 8090:80
+# open http://localhost:8090/nodescale-ui/
+```
+
+</details>
+
+<details>
 <summary><b>Force-delete a node with objects preventing removal (e.g. PVC)</b></summary>
 
 
@@ -699,6 +1032,29 @@ kubectl get volumeattachments | grep '<node-name>'
 # LAST RESORT: only after confirming the storage backend is detached
 kubectl delete volumeattachment '<volumeattachment-name>'
 ```
+
+</details>
+
+<details>
+<summary><b>Pin or unpin vSphere workers to one ESXi host</b></summary>
+
+A non-empty `spec.vsphere.host` pins new clones to that host (it must belong to
+`spec.vsphere.cluster`) and narrows the capacity pre-flight to that host:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"vsphere":{"host":"<esxi-host-name-or-inventory-path>"}}}'
+```
+
+Clear it to let vCenter place workers anywhere in the compute cluster and count
+all usable cluster hosts in pre-flight:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"vsphere":{"host":""}}}'
+```
+
+Existing workers are not moved by either change.
 
 </details>
 
@@ -777,6 +1133,10 @@ kubectl get k8sworkerpool '<pool>' \
 
 kubectl get events --field-selector involvedObject.name='<pool>' \
   --sort-by=.lastTimestamp | tail -40
+
+# controller and UI logs
+kubectl -n nodescale-system logs deploy/vcd-nodescale -c manager --tail=100 -f
+kubectl -n nodescale-system logs deploy/vcd-nodescale -c ui --tail=50
 ```
 
 </details>
@@ -829,24 +1189,3 @@ Additional safety rules:
   Kyverno admission policy from
   [`docs/kyverno-admission-policy.md`](docs/kyverno-admission-policy.md), and
   restrict update/patch/delete RBAC to a break-glass group.
-
-## Features
-
-- `K8sWorkerPool` and `K8sWorkerProfile` CRDs for declarative worker pool and
-  OS/runtime profile management; profiles are immutable, pools reference them by
-  `profileRef`.
-- Scale-out, adoption by `<namePrefix>-wrk-*`, scale-in, named removal and
-  replacement with PDB-aware drain, local-volume guard, last-worker guard and
-  break-glass finalizer deletion guard.
-- IPAM aware of Terraform's `ip_plan`: `vmIPOffset` (non-negative), explicit
-  `ipPlan.gateway`, reservations, address windows, ledger persistence and
-  lowest-free-ordinal allocation.
-- vCD provider (`govcd`) and vSphere provider (disk bus/unit, `coresPerSocket`,
-  placement, optional host pin, guestinfo cloud-init).
-- Guest bootstrap/profile policy: containerd, pinned Kubernetes packages,
-  apt/containerd mirrors, CA bundle, NTP/chrony, timezone, SSSD/domain auth,
-  sudoers/access groups, cri-tools/crictl config, sysctls, kernel modules and
-  `join.labels`/`join.taints`.
-- Drift detection (`Notify`/`AutoHeal`), capacity pre-flight, rolling or manual
-  compute-spec changes, optional management UI, Helm chart with CRDs and
-  control-plane placement defaults.
