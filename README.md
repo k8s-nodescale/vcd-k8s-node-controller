@@ -117,6 +117,12 @@ and prevent even the delete request, configure the Kyverno admission policy from
 One installation serves one platform (`vcd` or `vsphere`); changing the platform
 requires a separate installation.
 
+The chart defaults the controller Deployment to the control plane even when
+installed without Ansible: `nodeSelector: node-role.kubernetes.io/control-plane`,
+the matching `NoSchedule` toleration, required `podAntiAffinity` across
+hostnames, and `priorityClassName: system-cluster-critical`. Override them in
+values only when a cluster uses different control-plane labels/taints.
+
 ### a) Terraform-managed cluster
 
 For a cluster bootstrapped by Terraform, enable the `node_controller` block in

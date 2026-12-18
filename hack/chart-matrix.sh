@@ -75,6 +75,22 @@ if grep -q 'name: vcd-credentials' "$tmp/vsphere.yaml"; then
 	fail "the vsphere release references the vcd Secret"
 fi
 
+# 4b. default placement: control-plane only, control-plane taint tolerated and
+# required podAntiAffinity across hostnames, even when installed without the
+# Ansible role overriding values.
+for f in "$tmp/vcd.yaml" "$tmp/vsphere.yaml"; do
+	grep -q 'node-role.kubernetes.io/control-plane: ""' "$f" ||
+		fail "$(basename "$f") does not default nodeSelector to the control plane"
+	grep -q 'key: node-role.kubernetes.io/control-plane' "$f" ||
+		fail "$(basename "$f") does not default the control-plane toleration"
+	grep -q 'podAntiAffinity:' "$f" ||
+		fail "$(basename "$f") does not default podAntiAffinity"
+	grep -q 'topologyKey: kubernetes.io/hostname' "$f" ||
+		fail "$(basename "$f") does not spread controller pods across hosts"
+	grep -q 'priorityClassName: system-cluster-critical' "$f" ||
+		fail "$(basename "$f") does not default priorityClassName"
+done
+
 # 5. the namespace is the product's, not the platform's.
 for f in "$tmp/vcd.yaml" "$tmp/vsphere.yaml"; do
 	grep -q 'namespace: nodescale-system' "$f" ||

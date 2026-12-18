@@ -150,26 +150,28 @@ resources:
     cpu: 500m
     memory: 512Mi
 
-# Placement. Running the controller on the control plane is the recommended
-# default once the pool may be emptied (scaleDown.minReplicas: 0 with
-# scaleDown.allowLastWorker): on a worker, the last-worker guard refuses to
-# delete the node the controller runs on, so the pool can never reach zero.
+# Placement. The chart defaults to the control plane, matching the Ansible
+# role defaults: running the controller on a worker makes the last-worker guard
+# refuse to delete the node the controller runs on, so the pool can never reach
+# zero, and a worker recreation can take the only controller with it.
 #
-# Example control-plane placement:
-#   nodeSelector:
-#     node-role.kubernetes.io/control-plane: ""
-#   tolerations:
-#     - key: node-role.kubernetes.io/control-plane
-#       operator: Exists
-#       effect: NoSchedule
-#   priorityClassName: system-cluster-critical
-nodeSelector: {}
-tolerations: []
+# Override nodeSelector/tolerations/priorityClassName when a cluster uses a
+# different control-plane label or taint key.
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+# affinity defaults to a required podAntiAffinity across hostnames using this
+# release's labels (one controller pod per control-plane node). Set an explicit
+# affinity to customize it; set podAntiAffinity: {} to disable the spread.
 affinity: {}
 
 # priorityClassName raises the controller above the workloads it evicts: the
 # drain it starts must not evict the controller itself.
-priorityClassName: ""
+priorityClassName: system-cluster-critical
 
 # dnsPolicy is worth setting to Default when the controller runs on the control
 # plane and CoreDNS may be pinned to a worker: at zero workers a worker-pinned
