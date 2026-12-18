@@ -30,9 +30,8 @@ platform: `vcd` or `vsphere`.
   reserved, never shifted by `vmIPOffset`), address windows and `nodeCount`,
   infrastructure reservations, persistent ledger, lowest-free-ordinal
   allocation, and IP conflict avoidance.
-- **Platform providers:** vCD (`govcd` catalog clone, guest customization,
-  NSX-V ingress pool membership add/remove; NSX-T is not implemented and is
-  rejected) and vSphere (clone, SCSI bus/unit disk addressing,
+- **Platform providers:** vCD (`govcd` catalog clone, guest customization) and
+  vSphere (clone, SCSI bus/unit disk addressing,
   `coresPerSocket`, datacenter/cluster/resource pool/folder/datastore/network
   placement, optional ESXi host pin, `guestinfo` cloud-init, compute-cluster and
   datastore capacity).
@@ -780,27 +779,6 @@ it:
 
 ```bash
 kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker=true --overwrite
-```
-
-</details>
-
-<details>
-<summary><b>Configure ingress pool membership (vCD NSX-V)</b></summary>
-
-```bash
-kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"ingressPool":{
-  "type":"nsxv","edge":"<edge-gateway>","name":"<server-pool>","port":30080
-}}}'
-```
-
-`port` is the node port the edge forwards to (not the virtual-server port).
-Workers are added when their Node becomes Ready and removed before a drain.
-`type: nsxt` is not implemented and is rejected; on vSphere the controller does
-not manage an ingress pool. Check events:
-
-```bash
-kubectl get events --field-selector involvedObject.name='<pool>' \
-  --sort-by=.lastTimestamp | grep IngressPool
 ```
 
 </details>
