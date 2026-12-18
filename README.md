@@ -59,6 +59,41 @@ platform: `vcd` or `vsphere`.
   and control-plane placement defaults; Kyverno protection examples in
   `docs/kyverno-admission-policy.md`.
 
+**Management UI example (generic — replace placeholders)**
+
+```yaml
+# chart values; the UI runs as a second container in the controller Pod
+ui:
+  enabled: true
+  ingress:
+    enabled: true
+    className: nginx
+    path: /nodescale-ui
+  auth:
+    enabled: true
+    secretName: nodescale-ui-auth
+    key: users.yaml
+    initialPasswordsSecretName: nodescale-ui-initial-passwords
+```
+
+Create the two UI Secrets as shown in Installation, then open
+`https://<ingress-host>/nodescale-ui/` and sign in with an account from
+`users.yaml` (`admins` can change the pool, `viewers` are read-only). Example
+page content:
+
+| Area | What it shows | Available actions |
+|---|---|---|
+| Pool header | `<pool-name>`, replicas `3/3`, phase `Idle`, `Ready=True/Converged` | — |
+| Flavor / disks | `8 vCPU`, `16384 MB`, `100 GB` OS, data mounts and resize progress | apply flavor, resize disks |
+| Replicas | desired `3`, observed `3`, ready `3` | set replicas, delete named worker |
+| OS profile | `<profile-name>`, Kubernetes/containerd/pause versions, drift warning | reconcile profile (only with `spec.profileReconcile.allow=true`) |
+| Capacity | CPU, memory, storage bars, datastore list, pod-network budget | refresh, toggle preflight, set `cpuPerCore` |
+| Workers | `<worker-name>`, node state, IP, phase, message | delete/remove a named worker |
+
+No environment-specific names or labels are required; replace
+`<ingress-host>`, `<pool-name>`, `<profile-name>` and `<worker-name>` with your
+own values. For password reset and enabling/disabling the UI, see How-to.
+
 </details>
 
 ## Installation
@@ -1134,6 +1169,9 @@ controller Deployment; existing `K8sWorkerPool`/`K8sWorkerProfile` objects and
 their workers are left alone. Destructive actions require an explicit spec
 change or annotation:
 
+<details>
+<summary><b>Safe defaults and dangerous options</b></summary>
+
 | Option / action | Safe default | 🔴 When it becomes dangerous |
 |---|---|---|
 | `spec.rollout.strategy` | **`Manual`** | `Rolling` automatically resizes/replaces workers whose flavor differs from `spec.flavor`. Only workers annotated `k8s-nodescale.github.io/resize=allow` are touched under `Manual`. |
@@ -1148,6 +1186,8 @@ change or annotation:
 | `spec.profileRef` | existing profile | Changing it marks workers as `ProfileDrift` and blocks scaling/deletion until profile reconcile or status bookkeeping; it does not itself recreate workers. |
 | Node annotations `replace-worker=true` / `force-delete=true` | absent | `replace-worker` drains and replaces that Node's slot; `force-delete` skips the node-local-volume guard. |
 | Worker annotation `k8s-nodescale.github.io/resize=allow` | absent | Opts that worker into a resize under `rollout.strategy: Manual`. |
+
+</details>
 
 Additional safety rules:
 
