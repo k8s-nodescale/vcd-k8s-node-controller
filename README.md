@@ -1205,7 +1205,7 @@ to newly created/recreated VMs.
 </details>
 
 <details>
-<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Uninstall nodescale without affecting existing nodes</b></summary>
+<summary><img src="docs/badges/uninstall-summary.svg" alt="CONFIG: Uninstall nodescale without affecting existing nodes"></summary>
 
 <img src="docs/badges/uninstall-caution.svg" alt="Do not delete K8sWorkerPool CRs while the controller is running. Its cleanup finalizer drains and deletes workers, and a pool carrying k8s-nodescale.github.io/allow-pool-delete: &quot;true&quot; will be emptied. Stop the controller first and strip the finalizer before deleting the CRs.">
 
