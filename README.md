@@ -492,18 +492,15 @@ upgrades; **RECOVER** — blocked or failed workers; **SAFETY** — destructive
 break-glass operations; **DEBUG** — status and logs.
 
 <details>
-<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Change worker count (scale out / scale in)</b></summary>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Scale out / change worker count</b></summary>
 
+Raise `spec.replicas` to the desired worker count:
 
 ```bash
-# scale to N workers
 kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"replicas":3}}'
 
 # or through the scale subresource
 kubectl scale k8sworkerpool '<pool>' --replicas=3
-
-# scale in
-kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"replicas":2}}'
 
 # watch progress
 kubectl get k8sworkerpool '<pool>' -w
@@ -511,9 +508,62 @@ kubectl get k8sworkerpool '<pool>' \
   -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.ip}{"\n"}{end}'
 ```
 
-Lowering `replicas` removes the highest-ordinal worker, never below
-`scaleDown.minReplicas` (default `1`). To empty the pool deliberately:
-`scaleDown.minReplicas: 0` plus `scaleDown.allowLastWorker: true`.
+The controller creates the missing workers from the current profile, starting
+with the lowest free slot in the worker window. If the capacity pre-flight refuses
+a slot, it is parked as `Queued` until room is available. For removing workers,
+see "Scale in K8sWorkerPool" and "Scale the pool to zero and back".
+
+</details>
+
+<details>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Scale in K8sWorkerPool</b></summary>
+
+Lower `spec.replicas` to the desired worker count:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"replicas":2}}'
+
+# or through the scale subresource
+kubectl scale k8sworkerpool '<pool>' --replicas=2
+```
+
+The controller removes the highest-ordinal worker(s), one at a time:
+
+1. **Guard checks** — refuses to go below `scaleDown.minReplicas` (default
+   `1`), counting only workers able to serve (`Missing` and `Failed` slots do
+   not count). Removing the last worker needs `scaleDown.minReplicas: 0` plus
+   `scaleDown.allowLastWorker: true`. It also refuses the Node hosting the
+   controller itself and a worker with node-local volumes unless
+   `scaleDown.force: true` or the `force-delete=true` annotation accepts the
+   data loss.
+2. **Drain** — cordons the Node and evicts pods through the eviction API,
+   honoring PodDisruptionBudgets. After `scaleDown.drainTimeout` (default
+   `10m`), the remaining pods are deleted and their PDBs bypassed, unless
+   `scaleDown.waitForPDB: true` keeps the worker parked as `Failed` for a human
+   instead.
+3. **Delete** — waits until no `VolumeAttachment` references the Node, powers
+   off the guest, deletes the Kubernetes Node, deletes the VM and releases the
+   IP address/ledger slot.
+4. **Slots and ordering** — `Queued` and `Missing` slots are written off first
+   (no drain needed); live workers are removed highest ordinal first; workers
+   adopted in the same reconcile pass are skipped.
+5. **Withdrawing** — raising `spec.replicas` again while the worker is still
+   `Draining` or `Failed` reverts the cordon and returns it to service. Once the
+   worker is `Deleting`, the removal finishes instead of leaving it half-deleted.
+
+Scale-in is paused with `RolloutInProgress` while a rollout is active, and
+blocked by `ProfileDrift` until the profile is reconciled. Use
+"Delete one named worker" (`scaleDown.deleteWorkers`) to remove a specific
+worker instead of the highest ordinal, and see "Scale the pool to zero and back"
+for emptying the pool.
+
+Watch progress:
+
+```bash
+kubectl get k8sworkerpool '<pool>' -w
+kubectl get k8sworkerpool '<pool>' \
+  -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.ip}{"\t"}{.message}{"\n"}{end}'
+```
 
 </details>
 
