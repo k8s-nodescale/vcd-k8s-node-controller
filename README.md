@@ -1204,13 +1204,10 @@ to newly created/recreated VMs.
 
 </details>
 
-### <img src="docs/badges/config.svg" alt="CONFIG">: Uninstall nodescale without affecting existing nodes
+<details>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Uninstall nodescale without affecting existing nodes</b></summary>
 
-> [!CAUTION]
-> **Do not delete `K8sWorkerPool` CRs while the controller is running.** Its
-> cleanup finalizer drains and deletes workers, and a pool carrying
-> `k8s-nodescale.github.io/allow-pool-delete: "true"` will be emptied. Stop the
-> controller first and strip the finalizer before deleting the CRs.
+<img src="docs/badges/uninstall-caution.svg" alt="Do not delete K8sWorkerPool CRs while the controller is running. Its cleanup finalizer drains and deletes workers, and a pool carrying k8s-nodescale.github.io/allow-pool-delete: &quot;true&quot; will be emptied. Stop the controller first and strip the finalizer before deleting the CRs.">
 
 Back up the CRs and release values first:
 
@@ -1277,6 +1274,8 @@ after boot. A `bootstrap-token-*` secret in `kube-system` may remain for a
 worker that was still provisioning/failed; those tokens expire by TTL. Node
 labels/taints previously applied by `spec.join` and ingress LB pool membership
 are outside the nodescale resources and remain as-is.
+
+</details>
 
 <details>
 <summary><b><img src="docs/badges/recover.svg" alt="RECOVER">: Recover a Missing, Failed or stuck worker</b></summary>
