@@ -486,11 +486,6 @@ Harbor. Once enabled, manage worker count and worker LB membership through the
 
 `<pool>` is the cluster-scoped `K8sWorkerPool` name; do not pass `-n`.
 
-Prefixes: **SCALE** — worker count, removal, replacement and resize;
-**CONFIG** — settings, policies, profiles, bootstrap, credentials, UI and
-upgrades; **RECOVER** — blocked or failed workers; **SAFETY** — destructive
-break-glass operations; **DEBUG** — status and logs.
-
 <details>
 <summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Scale out / change worker count</b></summary>
 
