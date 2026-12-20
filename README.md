@@ -124,7 +124,7 @@ INI file):
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `url` | yes | vCD API URL, e.g. `https://iaas.cloud.mts.ru/api` (a bare host works too) |
+| `url` | yes | vCD API URL, e.g. `https://vcd.example.com/api` (a bare host works too) |
 | `user` | yes | Service account in the organization |
 | `password` | yes | Its password |
 | `org` | yes | Organization the controller works in |
@@ -133,7 +133,7 @@ INI file):
 
 ```bash
 kubectl -n nodescale-system create secret generic vcd-credentials \
-  --from-literal=url=https://iaas.cloud.mts.ru/api \
+  --from-literal=url=https://vcd.example.com/api \
   --from-literal=user='<vcd-service-account>' \
   --from-literal=password='<password>' \
   --from-literal=org='<organization>' \
@@ -235,14 +235,14 @@ Apply the CRDs explicitly first (Helm installs `crds/` on install only, and an
 older CRD prunes newer fields):
 
 ```bash
-helm show crds oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm show crds oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version 1.6.1 | kubectl apply -f -
 
-helm upgrade --install nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm upgrade --install nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version 1.6.1 \
   --namespace nodescale-system \
   --set platform=vcd \
-  --set image.repository=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller \
+  --set image.repository=registry.example.com/k8s-nodescale/vcd-k8s-node-controller \
   --set image.tag=1.6.1 \
   --set vcd.existingSecret=vcd-credentials \
   --set namespace.name=nodescale-system \
@@ -276,7 +276,7 @@ Run `nodescale-crgen` on the **highest-numbered worker** so `replicas` and
 
 ```bash
 kubectl debug -q --profile=general node/<cluster>-wrk-<NN> -it \
-  --image=sregistry.mts.ru/k8s-nodescale/nodescale-crgen:0.2.0 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.0 \
   -- /nodescale-crgen \
        --provider vcd \
        --template '<vcd-catalog-template>' \
@@ -406,14 +406,14 @@ kubectl -n nodescale-system create secret generic '<prefix>-sssd' \
 must be at or below it):
 
 ```bash
-helm show crds oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm show crds oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version 1.6.1 | kubectl apply -f -
 
-helm upgrade --install nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm upgrade --install nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version 1.6.1 \
   --namespace nodescale-system \
   --set platform=vsphere \
-  --set image.repository=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller \
+  --set image.repository=registry.example.com/k8s-nodescale/vcd-k8s-node-controller \
   --set image.tag=1.6.1 \
   --set vsphere.existingSecret=vsphere-credentials \
   --set vsphere.folderRoot='/HUB Infrastructure/dev/k8s-test-lab' \
@@ -433,7 +433,7 @@ Useful chart keys: `platform`, `image.repository`, `image.tag`,
 
 ```bash
 kubectl debug -q --profile=general node/<cluster>-wrk-<NN> -it \
-  --image=sregistry.mts.ru/k8s-nodescale/nodescale-crgen:0.2.0 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.0 \
   -- /nodescale-crgen \
        --provider vsphere \
        --template '<vm-template-or-inventory-path>' \
@@ -475,8 +475,8 @@ the module tfvars with `enabled = true` and
 `acknowledge_terraform_ownership_loss = true`. The module/Ansible role creates
 the namespace, credentials Secret, CRDs, chart release and initial pool. Pin
 `chart_version` and `image_tag` together, and set `chart_repo` to
-`oci://sregistry.mts.ru/k8s-nodescale` plus
-`image_repository=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller` for
+`oci://registry.example.com/k8s-nodescale` plus
+`image_repository=registry.example.com/k8s-nodescale/vcd-k8s-node-controller` for
 Harbor. Once enabled, manage worker count and worker LB membership through the
 `K8sWorkerPool`, not Terraform.
 
@@ -911,7 +911,7 @@ the Secret and restart the Deployment:
 ```bash
 # vCD: same keys as installation (url, user, password, org, vdc, insecure)
 kubectl -n nodescale-system create secret generic vcd-credentials \
-  --from-literal=url='https://iaas.cloud.mts.ru/api' \
+  --from-literal=url='https://vcd.example.com/api' \
   --from-literal=user='<new-user>' --from-literal=password='<new-password>' \
   --from-literal=org='<organization>' --from-literal=vdc='<vdc>' \
   --from-literal=insecure='true' \
@@ -1004,7 +1004,7 @@ kubectl -n nodescale-system create secret tls '<tls-secret>' \
   --cert=ui.crt --key=ui.key \
   --dry-run=client -o yaml | kubectl apply -f -
 
-helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version 1.6.1 \
   --namespace nodescale-system \
   --reuse-values \
@@ -1066,7 +1066,7 @@ kubectl -n nodescale-system get ingress nodescale-ui -o yaml
 - **Without an Ingress controller (NodePort):**
 
   ```bash
-  helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+  helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
     --version 1.6.1 --namespace nodescale-system --reuse-values \
     --set ui.enabled=true \
     --set ui.ingress.enabled=false \
@@ -1111,7 +1111,7 @@ The login uses the accounts from `users.yaml` (`admins` may change the pool,
 `viewers` are read-only). To remove the UI container, Service and Ingress:
 
 ```bash
-helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version 1.6.1 --namespace nodescale-system --reuse-values \
   --set ui.enabled=false
 ```
@@ -1131,14 +1131,14 @@ upgrade the release:
 ```bash
 VERSION=1.6.1
 
-helm show crds oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm show crds oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version "$VERSION" | kubectl apply -f -
 
-helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version "$VERSION" \
   --namespace nodescale-system \
   --reuse-values \
-  --set image.repository=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller \
+  --set image.repository=registry.example.com/k8s-nodescale/vcd-k8s-node-controller \
   --set image.tag="$VERSION" \
   --set ui.image.tag="$VERSION"
 
