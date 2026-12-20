@@ -492,11 +492,7 @@ upgrades; **RECOVER** — blocked or failed workers; **SAFETY** — destructive
 break-glass operations; **DEBUG** — status and logs.
 
 <details>
-<summary>
-
-**$\color{#2da44e}{\text{SCALE}}$: Change worker count (scale out / scale in)**
-
-</summary>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Change worker count (scale out / scale in)</b></summary>
 
 
 ```bash
@@ -522,11 +518,7 @@ Lowering `replicas` removes the highest-ordinal worker, never below
 </details>
 
 <details>
-<summary>
-
-**$\color{#2da44e}{\text{SCALE}}$: Scale the pool to zero and back**
-
-</summary>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Scale the pool to zero and back</b></summary>
 
 Check that the controller itself runs on control-plane nodes, not on a pool
 worker; the last-worker guard refuses to delete the node it runs on.
@@ -563,11 +555,7 @@ bypassed after `scaleDown.drainTimeout` unless `scaleDown.waitForPDB: true`.
 </details>
 
 <details>
-<summary>
-
-**$\color{#2da44e}{\text{SCALE}}$: Delete one named worker**
-
-</summary>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Delete one named worker</b></summary>
 
 
 Use the worker name from `status.nodes[].name` (not the lowercase Kubernetes Node
@@ -590,11 +578,7 @@ kubectl patch k8sworkerpool '<pool>' --type=merge \
 </details>
 
 <details>
-<summary>
-
-**$\color{#2da44e}{\text{SCALE}}$: Replace one worker (rolling replacement)**
-
-</summary>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Replace one worker (rolling replacement)</b></summary>
 
 
 Replaces the worker and keeps `spec.replicas` unchanged:
@@ -612,11 +596,7 @@ kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker-
 </details>
 
 <details>
-<summary>
-
-**$\color{#2da44e}{\text{SCALE}}$: Resize flavor and disks (Manual or Rolling rollout)**
-
-</summary>
+<summary><b><img src="docs/badges/scale.svg" alt="SCALE">: Resize flavor and disks (Manual or Rolling rollout)</b></summary>
 
 Change `spec.flavor` to the desired shape:
 
@@ -686,11 +666,7 @@ in "Delete one named worker".
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Switch policies between Manual/Notify and Rolling/AutoHeal**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Switch policies between Manual/Notify and Rolling/AutoHeal</b></summary>
 
 
 | Key | Safe default | Automatic / destructive value |
@@ -734,11 +710,7 @@ kubectl patch k8sworkerpool '<pool>' --type=merge \
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Enable AutoHeal**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Enable AutoHeal</b></summary>
 
 
 ```bash
@@ -760,11 +732,7 @@ AutoHeal only recreates a slot whose VM disappeared; an explicit removal
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Point the pool at a new profile**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Point the pool at a new profile</b></summary>
 
 
 `K8sWorkerProfile.spec` is immutable. Create a new profile object, then change
@@ -808,11 +776,7 @@ controller stops with `ProfileReconcileTargetChanged` and nothing is replaced.
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Update guest bootstrap, CA bundle, SSSD or SSH keys**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Update guest bootstrap, CA bundle, SSSD or SSH keys</b></summary>
 
 Changes apply to newly created/recreated workers; existing workers keep the
 configuration they booted with.
@@ -853,11 +817,7 @@ kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker=true 
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Set or fix the IP plan gateway / vmIPOffset**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Set or fix the IP plan gateway / vmIPOffset</b></summary>
 
 
 `spec.ipPlan.gateway` is optional. Empty keeps the historical first host
@@ -884,11 +844,7 @@ kubectl patch k8sworkerpool '<pool>' --type=merge \
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Pin or unpin vSphere workers to one ESXi host**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Pin or unpin vSphere workers to one ESXi host</b></summary>
 
 A non-empty `spec.vsphere.host` pins new clones to that host (it must belong to
 `spec.vsphere.cluster`) and narrows the capacity pre-flight to that host:
@@ -911,11 +867,7 @@ Existing workers are not moved by either change.
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Change capacity pre-flight scope (one ESXi host vs whole vSphere cluster)**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Change capacity pre-flight scope (one ESXi host vs whole vSphere cluster)</b></summary>
 
 
 There is no separate pre-flight scope switch. On vSphere the capacity
@@ -951,11 +903,7 @@ kubectl patch k8sworkerpool '<pool>' --type=merge \
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Rotate platform credentials or reset the UI password**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Rotate platform credentials or reset the UI password</b></summary>
 
 The controller reads platform credentials from environment variables, so update
 the Secret and restart the Deployment:
@@ -1011,11 +959,7 @@ verify access, see "Enable the management UI and expose it outside the cluster".
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Enable the management UI and expose it outside the cluster**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Enable the management UI and expose it outside the cluster</b></summary>
 
 **1. Create the UI Secrets (the chart creates none)**
 
@@ -1178,11 +1122,7 @@ The chart does not create or delete the UI Secrets; delete
 </details>
 
 <details>
-<summary>
-
-**$\color{#0969da}{\text{CONFIG}}$: Upgrade the controller version**
-
-</summary>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Upgrade the controller version</b></summary>
 
 
 Apply the new CRDs first (`helm upgrade` never upgrades `crds/` in place), then
@@ -1215,11 +1155,7 @@ to newly created/recreated VMs.
 </details>
 
 <details>
-<summary>
-
-**$\color{#bc4c00}{\text{RECOVER}}$: Recover a Missing, Failed or stuck worker**
-
-</summary>
+<summary><b><img src="docs/badges/recover.svg" alt="RECOVER">: Recover a Missing, Failed or stuck worker</b></summary>
 
 Inspect each slot's phase and message:
 
@@ -1264,11 +1200,7 @@ kubectl get k8sworkerpool '<pool>' \
 </details>
 
 <details>
-<summary>
-
-**$\color{#bc4c00}{\text{RECOVER}}$: Force-delete a node with objects preventing removal (e.g. PVC)**
-
-</summary>
+<summary><b><img src="docs/badges/recover.svg" alt="RECOVER">: Force-delete a node with objects preventing removal (e.g. PVC)</b></summary>
 
 
 The controller removes workers through its own drain/delete pipeline. Inspect the
@@ -1330,11 +1262,7 @@ kubectl delete volumeattachment '<volumeattachment-name>'
 </details>
 
 <details>
-<summary>
-
-**$\color{#cf222e}{\text{SAFETY}}$: Delete a K8sWorkerPool (break-glass)**
-
-</summary>
+<summary><b><img src="docs/badges/safety.svg" alt="SAFETY">: Delete a K8sWorkerPool (break-glass)</b></summary>
 
 
 Normal deletion is blocked by the cleanup finalizer unless the pool carries the
@@ -1363,11 +1291,7 @@ objects and bypasses the finalizer; protect CRDs with the Kyverno policy in
 </details>
 
 <details>
-<summary>
-
-**$\color{#6e7781}{\text{DEBUG}}$: Inspect pool status and events**
-
-</summary>
+<summary><b><img src="docs/badges/debug.svg" alt="DEBUG">: Inspect pool status and events</b></summary>
 
 
 ```bash
