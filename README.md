@@ -276,7 +276,7 @@ Run `nodescale-crgen` on the **highest-numbered worker** so `replicas` and
 
 ```bash
 kubectl debug -q --profile=general node/<cluster>-wrk-<NN> -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.1 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.2 \
   -- /nodescale-crgen \
        --provider vcd \
        --template '<vcd-catalog-template>' \
@@ -433,7 +433,7 @@ Useful chart keys: `platform`, `image.repository`, `image.tag`,
 
 ```bash
 kubectl debug -q --profile=general node/<cluster>-wrk-<NN> -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.1 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.2 \
   -- /nodescale-crgen \
        --provider vsphere \
        --template '<vm-template-or-inventory-path>' \
