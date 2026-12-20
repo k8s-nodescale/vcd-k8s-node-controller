@@ -1205,6 +1205,83 @@ to newly created/recreated VMs.
 </details>
 
 <details>
+<summary><b><img src="docs/badges/config.svg" alt="CONFIG">: Uninstall nodescale without affecting existing nodes</b></summary>
+
+> [!CAUTION]
+> **Do not delete `K8sWorkerPool` CRs while the controller is running.** Its
+> cleanup finalizer drains and deletes workers, and a pool carrying
+> `k8s-nodescale.github.io/allow-pool-delete: "true"` will be emptied. Stop the
+> controller first and strip the finalizer before deleting the CRs.
+
+Back up the CRs and release values first:
+
+```bash
+kubectl get k8sworkerpools.k8s-nodescale.github.io -o yaml > nodescale-pools-backup.yaml
+kubectl get k8sworkerprofiles.k8s-nodescale.github.io -o yaml > nodescale-profiles-backup.yaml
+helm get values nodescale -n nodescale-system > nodescale-values-backup.yaml
+kubectl -n nodescale-system get secret,configmap -o yaml > nodescale-ns-backup.yaml
+```
+
+Stop the controller:
+
+```bash
+kubectl -n nodescale-system scale deployment/vcd-nodescale --replicas=0
+kubectl -n nodescale-system get pods
+```
+
+Wait until no `vcd-nodescale-*` pod remains, then remove the Helm release:
+
+```bash
+helm uninstall nodescale -n nodescale-system
+```
+
+`helm uninstall` removes the controller Deployment, Service, Ingress,
+ServiceAccount/RBAC and bootstrap ConfigMap. It does **not** delete CRDs,
+`K8sWorkerPool`/`K8sWorkerProfile` objects or the namespace, and it does **not**
+delete Nodes or VMs.
+
+Remove the cleanup finalizer from every pool before deleting the pool objects:
+
+```bash
+kubectl get k8sworkerpools.k8s-nodescale.github.io \
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' |
+while read -r pool; do
+  [ -z "$pool" ] && continue
+  kubectl patch k8sworkerpools.k8s-nodescale.github.io "$pool" \
+    --type=merge -p '{"metadata":{"finalizers":[]}}'
+  kubectl delete k8sworkerpools.k8s-nodescale.github.io "$pool" --wait=false
+done
+```
+
+Delete the profiles, CRDs and namespace:
+
+```bash
+kubectl delete k8sworkerprofiles.k8s-nodescale.github.io --all
+
+kubectl delete crd \
+  k8sworkerpools.k8s-nodescale.github.io \
+  k8sworkerprofiles.k8s-nodescale.github.io
+
+kubectl delete namespace nodescale-system
+```
+
+Verify the existing nodes are still present and untouched:
+
+```bash
+kubectl get nodes -o wide
+```
+
+No node is cordoned, drained or deleted by these steps. Namespace deletion
+removes leftover nodescale secrets/configmaps (CA bundle, SSSD config,
+credential copies); existing worker OS/Kubernetes Nodes do not depend on them
+after boot. A `bootstrap-token-*` secret in `kube-system` may remain for a
+worker that was still provisioning/failed; those tokens expire by TTL. Node
+labels/taints previously applied by `spec.join` and ingress LB pool membership
+are outside the nodescale resources and remain as-is.
+
+</details>
+
+<details>
 <summary><b><img src="docs/badges/recover.svg" alt="RECOVER">: Recover a Missing, Failed or stuck worker</b></summary>
 
 Inspect each slot's phase and message:
