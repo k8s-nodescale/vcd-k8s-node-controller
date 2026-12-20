@@ -486,10 +486,10 @@ Harbor. Once enabled, manage worker count and worker LB membership through the
 
 `<pool>` is the cluster-scoped `K8sWorkerPool` name; do not pass `-n`.
 
-Prefixes: **CONFIG** — settings, policies and profiles; **SCALE** — worker count,
-removal, replacement and resize; **RECOVER** — blocked or failed workers;
-**SAFETY** — destructive break-glass operations; **UPGRADE** — controller
-version; **UI** — management UI; **DEBUG** — status and logs.
+Prefixes: **SCALE** — worker count, removal, replacement and resize;
+**CONFIG** — settings, policies, profiles, bootstrap, credentials, UI and
+upgrades; **RECOVER** — blocked or failed workers; **SAFETY** — destructive
+break-glass operations; **DEBUG** — status and logs.
 
 <details>
 <summary><b>SCALE: Change worker count (scale out / scale in)</b></summary>
@@ -732,47 +732,46 @@ AutoHeal only recreates a slot whose VM disappeared; an explicit removal
 </details>
 
 <details>
-<summary><b>RECOVER: Recover a Missing, Failed or stuck worker</b></summary>
+<summary><b>CONFIG: Point the pool at a new profile</b></summary>
 
-Inspect each slot's phase and message:
+
+`K8sWorkerProfile.spec` is immutable. Create a new profile object, then change
+`spec.profileRef`:
 
 ```bash
-kubectl get k8sworkerpool '<pool>' \
-  -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.ip}{"\t"}{.message}{"\n"}{end}'
+# create the new immutable profile
+kubectl apply -f new-profile.yaml
+
+# point the pool at it
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"profileRef":"<new-profile-name>"}}'
 ```
 
-- **`Missing`** — the VM disappeared outside the controller; under `Notify` the
-  slot and its address stay reserved and nothing is created. Either enable
-  `AutoHeal` so the same name/address is recreated in place, or write the slot
-  off with a named deletion:
+Changing `profileRef` alone does **not** recreate workers. It sets
+`ProfileDrift=True` and blocks scaling, healing and rollouts because workers were
+built from another declaration. To replace drifted workers one at a time, enable
+the gate and write the target profile annotation:
 
-  ```bash
-  kubectl patch k8sworkerpool '<pool>' --type=merge \
-    -p '{"spec":{"scaleDown":{"deleteWorkers":["<worker-name>"]}}}'
-  ```
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"profileReconcile":{"allow":true}}}'
 
-  If it is the last worker, the last-worker guard applies; use
-  `minReplicas: 0` + `allowLastWorker: true` or raise `replicas` first.
+kubectl annotate k8sworkerpool '<pool>' \
+  k8s-nodescale.github.io/profile-reconcile='<new-profile-name>' --overwrite
 
-- **`Failed` / provisioning timeout** — a VM that never registers a Node (or
-  whose Node never becomes Ready) is parked after `spec.provisioning.timeout`
-  (default `15m`), with the VM kept for inspection. Fix the guest or template,
-  then remove it with `deleteWorkers`; a late Node registration still promotes
-  it to `Ready`. Raise the window only for a known-slow template:
+# monitor; the controller removes the annotation when all workers match
+kubectl get k8sworkerpool '<pool>' -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
 
-  ```bash
-  kubectl patch k8sworkerpool '<pool>' --type=merge \
-    -p '{"spec":{"provisioning":{"timeout":"30m"}}}'
-  ```
+After completion, close the gate again:
 
-- **`Queued`** — no VM exists; waiting for capacity. Scale-in or
-  `deleteWorkers` drops the slot and releases its address without a cloud call.
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"profileReconcile":{"allow":false}}}'
+```
 
-- **Failed drain** — fix the blocker (`waitForPDB`, local volumes, attached
-  volume) or use the force options in "Force-delete a node...". Withdrawing a
-  pending `deleteWorkers` entry or `replace-worker` annotation uncordons the
-  worker if the removal has not passed `Draining`; a worker already `Deleting`
-  finishes.
+If `spec.profileRef` changes while the annotation names another profile, the
+controller stops with `ProfileReconcileTargetChanged` and nothing is replaced.
 
 </details>
 
@@ -818,113 +817,149 @@ kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker=true 
 </details>
 
 <details>
-<summary><b>CONFIG: Point the pool at a new profile</b></summary>
+<summary><b>CONFIG: Set or fix the IP plan gateway / vmIPOffset</b></summary>
 
 
-`K8sWorkerProfile.spec` is immutable. Create a new profile object, then change
-`spec.profileRef`:
-
-```bash
-# create the new immutable profile
-kubectl apply -f new-profile.yaml
-
-# point the pool at it
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"profileRef":"<new-profile-name>"}}'
-```
-
-Changing `profileRef` alone does **not** recreate workers. It sets
-`ProfileDrift=True` and blocks scaling, healing and rollouts because workers were
-built from another declaration. To replace drifted workers one at a time, enable
-the gate and write the target profile annotation:
+`spec.ipPlan.gateway` is optional. Empty keeps the historical first host
+(`network + 1`); set it when the gateway is another address (vSphere Terraform
+commonly uses `cidrhost(cidr, -2)`). The gateway must be a usable IPv4 host
+inside `cidr` and outside the worker window. It is reserved and is never shifted
+by `vmIPOffset`.
 
 ```bash
 kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"profileReconcile":{"allow":true}}}'
-
-kubectl annotate k8sworkerpool '<pool>' \
-  k8s-nodescale.github.io/profile-reconcile='<new-profile-name>' --overwrite
-
-# monitor; the controller removes the annotation when all workers match
-kubectl get k8sworkerpool '<pool>' -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+  -p '{"spec":{"ipPlan":{"gateway":"11.111.12.126"}}}'
 ```
 
-After completion, close the gate again:
+`spec.ipPlan.vmIPOffset` must be `>= 0` (CRD minimum `0` and controller
+validation reject negative values); a negative `--vm-ip-offset` or computed
+negative offset is also rejected by `nodescale-crgen`. Correct the plan instead
+of forcing a negative value:
 
 ```bash
 kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"profileReconcile":{"allow":false}}}'
+  -p '{"spec":{"ipPlan":{"vmIPOffset":0,"gateway":"11.111.12.126"}}}'
 ```
-
-If `spec.profileRef` changes while the annotation names another profile, the
-controller stops with `ProfileReconcileTargetChanged` and nothing is replaced.
 
 </details>
 
 <details>
-<summary><b>SAFETY: Delete a K8sWorkerPool (break-glass)</b></summary>
+<summary><b>CONFIG: Pin or unpin vSphere workers to one ESXi host</b></summary>
 
-
-Normal deletion is blocked by the cleanup finalizer unless the pool carries the
-break-glass annotation. A blocked pool stays `Terminating` with
-`Ready=False reason=PoolDeletionBlocked`; no worker is touched.
+A non-empty `spec.vsphere.host` pins new clones to that host (it must belong to
+`spec.vsphere.cluster`) and narrows the capacity pre-flight to that host:
 
 ```bash
-kubectl delete k8sworkerpool '<pool>'
-
-# blocked: inspect
-kubectl get k8sworkerpool '<pool>' -o yaml
-
-# break-glass: allow the controller to drain and delete every worker
-kubectl annotate k8sworkerpool '<pool>' \
-  k8s-nodescale.github.io/allow-pool-delete=true --overwrite
-kubectl delete k8sworkerpool '<pool>'
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"vsphere":{"host":"<esxi-host-name-or-inventory-path>"}}}'
 ```
 
-Annotating an already-Terminating pool unblocks it. If a worker holds
-node-local volumes, also use `scaleDown.force: true` or the per-node
-`force-delete=true` annotation first. Deleting the CRD itself
-(`kubectl delete crd k8sworkerpools.k8s-nodescale.github.io`) deletes all pool
-objects and bypasses the finalizer; protect CRDs with the Kyverno policy in
-[`docs/kyverno-admission-policy.md`](docs/kyverno-admission-policy.md).
+Clear it to let vCenter place workers anywhere in the compute cluster and count
+all usable cluster hosts in pre-flight:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"vsphere":{"host":""}}}'
+```
+
+Existing workers are not moved by either change.
 
 </details>
 
 <details>
-<summary><b>UPGRADE: Upgrade the controller version</b></summary>
+<summary><b>CONFIG: Change capacity pre-flight scope (one ESXi host vs whole vSphere cluster)</b></summary>
 
 
-Apply the new CRDs first (`helm upgrade` never upgrades `crds/` in place), then
-upgrade the release:
+There is no separate pre-flight scope switch. On vSphere the capacity
+pre-flight counts the hosts of `spec.vsphere.cluster`, and a non-empty
+`spec.vsphere.host` both pins new workers and narrows pre-flight to that single
+ESXi host. To count all usable hosts of the compute cluster, clear `host`:
 
 ```bash
-VERSION=1.6.1
+# inspect current scope
+kubectl get k8sworkerpool '<pool>' -o jsonpath=\
+'host={.spec.vsphere.host}{"\n"}cluster={.spec.vsphere.cluster}{"\n"}preflight={.spec.capacity.preflight}{"\n"}cpuPerCore={.spec.capacity.cpuPerCore}{"\n"}'
 
-helm show crds oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
-  --version "$VERSION" | kubectl apply -f -
+# count the whole compute cluster (all usable hosts; maintenance/disconnected excluded)
+kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"vsphere":{"host":""}}}'
 
-helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
-  --version "$VERSION" \
-  --namespace nodescale-system \
-  --reuse-values \
-  --set image.repository=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller \
-  --set image.tag="$VERSION" \
-  --set ui.image.tag="$VERSION"
+# verify the capacity snapshot
+kubectl get k8sworkerpool '<pool>' -o jsonpath='{.status.capacity}{"\n"}'
+```
 
+Clearing `host` does not move existing workers; it lets vCenter place new
+clones anywhere in the compute cluster and makes the pre-flight sum that
+cluster's hosts. Disabling the pre-flight entirely or changing CPU overcommit is
+separate:
+
+```bash
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"capacity":{"preflight":false}}}'
+
+kubectl patch k8sworkerpool '<pool>' --type=merge \
+  -p '{"spec":{"capacity":{"cpuPerCore":2}}}'
+```
+
+</details>
+
+<details>
+<summary><b>CONFIG: Rotate platform credentials or reset the UI password</b></summary>
+
+The controller reads platform credentials from environment variables, so update
+the Secret and restart the Deployment:
+
+```bash
+# vCD: same keys as installation (url, user, password, org, vdc, insecure)
+kubectl -n nodescale-system create secret generic vcd-credentials \
+  --from-literal=url='https://iaas.cloud.mts.ru/api' \
+  --from-literal=user='<new-user>' --from-literal=password='<new-password>' \
+  --from-literal=org='<organization>' --from-literal=vdc='<vdc>' \
+  --from-literal=insecure='true' \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# vSphere: vsphere-credentials with url, user, password, insecure
+# kubectl -n nodescale-system create secret generic vsphere-credentials \
+#   --from-literal=url=... --from-literal=user=... \
+#   --from-literal=password=... --from-literal=insecure=true ...
+
+kubectl -n nodescale-system rollout restart deploy/vcd-nodescale
 kubectl -n nodescale-system rollout status deploy/vcd-nodescale
-kubectl -n nodescale-system get pods -o wide
 ```
 
-If the old release values explicitly set `nodeSelector: {}`, `tolerations: []`
-or `affinity: {}`, remove those keys so the chart 1.6.1 control-plane defaults
-take effect. All controller pods should run on `*-mst-*` nodes. Running workers
-are not recreated by a controller upgrade; new bootstrap behavior applies only
-to newly created/recreated VMs.
+The management UI accounts live in the `nodescale-ui-auth` Secret's
+`users.yaml` key (`admins`/`viewers`, bcrypt hashes). The sidecar re-reads it
+within `ui.auth.refreshInterval` (default `60s`), without a restart; every
+existing session ends because the cookie signing key derives from the file:
+
+```bash
+NS=nodescale-system
+SECRET=nodescale-ui-auth
+USER=admin
+HASH=$(htpasswd -nbB "$USER" 'new-password' | cut -d: -f2)
+
+kubectl -n "$NS" get secret "$SECRET" \
+  -o jsonpath='{.data.users\.yaml}' | base64 -d > /tmp/users.yaml
+python3 - "$USER" "$HASH" <<'PYINNER'
+import sys, re, pathlib
+user, h = sys.argv[1], sys.argv[2]
+p = pathlib.Path("/tmp/users.yaml")
+t = p.read_text()
+t = re.sub(r"(- username: %s\n\s+passwordHash: )\S+" % re.escape(user), r"\g<1>" + h, t)
+p.write_text(t)
+PYINNER
+
+kubectl -n "$NS" create secret generic "$SECRET" \
+  --from-file=users.yaml=/tmp/users.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+To enable the UI, create its Secrets, publish an Ingress/NodePort endpoint and
+verify access, see "Enable the management UI and expose it outside the cluster".
 
 </details>
 
 <details>
-<summary><b>UI: Enable the management UI and expose it outside the cluster</b></summary>
+<summary><b>CONFIG: Enable the management UI and expose it outside the cluster</b></summary>
 
 **1. Create the UI Secrets (the chart creates none)**
 
@@ -1087,58 +1122,80 @@ The chart does not create or delete the UI Secrets; delete
 </details>
 
 <details>
-<summary><b>CONFIG: Rotate platform credentials or reset the UI password</b></summary>
+<summary><b>CONFIG: Upgrade the controller version</b></summary>
 
-The controller reads platform credentials from environment variables, so update
-the Secret and restart the Deployment:
+
+Apply the new CRDs first (`helm upgrade` never upgrades `crds/` in place), then
+upgrade the release:
 
 ```bash
-# vCD: same keys as installation (url, user, password, org, vdc, insecure)
-kubectl -n nodescale-system create secret generic vcd-credentials \
-  --from-literal=url='https://iaas.cloud.mts.ru/api' \
-  --from-literal=user='<new-user>' --from-literal=password='<new-password>' \
-  --from-literal=org='<organization>' --from-literal=vdc='<vdc>' \
-  --from-literal=insecure='true' \
-  --dry-run=client -o yaml | kubectl apply -f -
+VERSION=1.6.1
 
-# vSphere: vsphere-credentials with url, user, password, insecure
-# kubectl -n nodescale-system create secret generic vsphere-credentials \
-#   --from-literal=url=... --from-literal=user=... \
-#   --from-literal=password=... --from-literal=insecure=true ...
+helm show crds oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+  --version "$VERSION" | kubectl apply -f -
 
-kubectl -n nodescale-system rollout restart deploy/vcd-nodescale
+helm upgrade nodescale oci://sregistry.mts.ru/k8s-nodescale/vcd-nodescale \
+  --version "$VERSION" \
+  --namespace nodescale-system \
+  --reuse-values \
+  --set image.repository=sregistry.mts.ru/k8s-nodescale/vcd-k8s-node-controller \
+  --set image.tag="$VERSION" \
+  --set ui.image.tag="$VERSION"
+
 kubectl -n nodescale-system rollout status deploy/vcd-nodescale
+kubectl -n nodescale-system get pods -o wide
 ```
 
-The management UI accounts live in the `nodescale-ui-auth` Secret's
-`users.yaml` key (`admins`/`viewers`, bcrypt hashes). The sidecar re-reads it
-within `ui.auth.refreshInterval` (default `60s`), without a restart; every
-existing session ends because the cookie signing key derives from the file:
+If the old release values explicitly set `nodeSelector: {}`, `tolerations: []`
+or `affinity: {}`, remove those keys so the chart 1.6.1 control-plane defaults
+take effect. All controller pods should run on `*-mst-*` nodes. Running workers
+are not recreated by a controller upgrade; new bootstrap behavior applies only
+to newly created/recreated VMs.
+
+</details>
+
+<details>
+<summary><b>RECOVER: Recover a Missing, Failed or stuck worker</b></summary>
+
+Inspect each slot's phase and message:
 
 ```bash
-NS=nodescale-system
-SECRET=nodescale-ui-auth
-USER=admin
-HASH=$(htpasswd -nbB "$USER" 'new-password' | cut -d: -f2)
-
-kubectl -n "$NS" get secret "$SECRET" \
-  -o jsonpath='{.data.users\.yaml}' | base64 -d > /tmp/users.yaml
-python3 - "$USER" "$HASH" <<'PYINNER'
-import sys, re, pathlib
-user, h = sys.argv[1], sys.argv[2]
-p = pathlib.Path("/tmp/users.yaml")
-t = p.read_text()
-t = re.sub(r"(- username: %s\n\s+passwordHash: )\S+" % re.escape(user), r"\g<1>" + h, t)
-p.write_text(t)
-PYINNER
-
-kubectl -n "$NS" create secret generic "$SECRET" \
-  --from-file=users.yaml=/tmp/users.yaml \
-  --dry-run=client -o yaml | kubectl apply -f -
+kubectl get k8sworkerpool '<pool>' \
+  -o jsonpath='{range .status.nodes[*]}{.name}{"\t"}{.phase}{"\t"}{.ip}{"\t"}{.message}{"\n"}{end}'
 ```
 
-To enable the UI, create its Secrets, publish an Ingress/NodePort endpoint and
-verify access, see "Enable the management UI and expose it outside the cluster".
+- **`Missing`** — the VM disappeared outside the controller; under `Notify` the
+  slot and its address stay reserved and nothing is created. Either enable
+  `AutoHeal` so the same name/address is recreated in place, or write the slot
+  off with a named deletion:
+
+  ```bash
+  kubectl patch k8sworkerpool '<pool>' --type=merge \
+    -p '{"spec":{"scaleDown":{"deleteWorkers":["<worker-name>"]}}}'
+  ```
+
+  If it is the last worker, the last-worker guard applies; use
+  `minReplicas: 0` + `allowLastWorker: true` or raise `replicas` first.
+
+- **`Failed` / provisioning timeout** — a VM that never registers a Node (or
+  whose Node never becomes Ready) is parked after `spec.provisioning.timeout`
+  (default `15m`), with the VM kept for inspection. Fix the guest or template,
+  then remove it with `deleteWorkers`; a late Node registration still promotes
+  it to `Ready`. Raise the window only for a known-slow template:
+
+  ```bash
+  kubectl patch k8sworkerpool '<pool>' --type=merge \
+    -p '{"spec":{"provisioning":{"timeout":"30m"}}}'
+  ```
+
+- **`Queued`** — no VM exists; waiting for capacity. Scale-in or
+  `deleteWorkers` drops the slot and releases its address without a cloud call.
+
+- **Failed drain** — fix the blocker (`waitForPDB`, local volumes, attached
+  volume) or use the force options in "Force-delete a node...". Withdrawing a
+  pending `deleteWorkers` entry or `replace-worker` annotation uncordons the
+  worker if the removal has not passed `Draining`; a worker already `Deleting`
+  finishes.
 
 </details>
 
@@ -1205,88 +1262,31 @@ kubectl delete volumeattachment '<volumeattachment-name>'
 </details>
 
 <details>
-<summary><b>CONFIG: Pin or unpin vSphere workers to one ESXi host</b></summary>
+<summary><b>SAFETY: Delete a K8sWorkerPool (break-glass)</b></summary>
 
-A non-empty `spec.vsphere.host` pins new clones to that host (it must belong to
-`spec.vsphere.cluster`) and narrows the capacity pre-flight to that host:
 
-```bash
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"vsphere":{"host":"<esxi-host-name-or-inventory-path>"}}}'
-```
-
-Clear it to let vCenter place workers anywhere in the compute cluster and count
-all usable cluster hosts in pre-flight:
+Normal deletion is blocked by the cleanup finalizer unless the pool carries the
+break-glass annotation. A blocked pool stays `Terminating` with
+`Ready=False reason=PoolDeletionBlocked`; no worker is touched.
 
 ```bash
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"vsphere":{"host":""}}}'
+kubectl delete k8sworkerpool '<pool>'
+
+# blocked: inspect
+kubectl get k8sworkerpool '<pool>' -o yaml
+
+# break-glass: allow the controller to drain and delete every worker
+kubectl annotate k8sworkerpool '<pool>' \
+  k8s-nodescale.github.io/allow-pool-delete=true --overwrite
+kubectl delete k8sworkerpool '<pool>'
 ```
 
-Existing workers are not moved by either change.
-
-</details>
-
-<details>
-<summary><b>CONFIG: Change capacity pre-flight scope (one ESXi host vs whole vSphere cluster)</b></summary>
-
-
-There is no separate pre-flight scope switch. On vSphere the capacity
-pre-flight counts the hosts of `spec.vsphere.cluster`, and a non-empty
-`spec.vsphere.host` both pins new workers and narrows pre-flight to that single
-ESXi host. To count all usable hosts of the compute cluster, clear `host`:
-
-```bash
-# inspect current scope
-kubectl get k8sworkerpool '<pool>' -o jsonpath=\
-'host={.spec.vsphere.host}{"\n"}cluster={.spec.vsphere.cluster}{"\n"}preflight={.spec.capacity.preflight}{"\n"}cpuPerCore={.spec.capacity.cpuPerCore}{"\n"}'
-
-# count the whole compute cluster (all usable hosts; maintenance/disconnected excluded)
-kubectl patch k8sworkerpool '<pool>' --type=merge -p '{"spec":{"vsphere":{"host":""}}}'
-
-# verify the capacity snapshot
-kubectl get k8sworkerpool '<pool>' -o jsonpath='{.status.capacity}{"\n"}'
-```
-
-Clearing `host` does not move existing workers; it lets vCenter place new
-clones anywhere in the compute cluster and makes the pre-flight sum that
-cluster's hosts. Disabling the pre-flight entirely or changing CPU overcommit is
-separate:
-
-```bash
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"capacity":{"preflight":false}}}'
-
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"capacity":{"cpuPerCore":2}}}'
-```
-
-</details>
-
-<details>
-<summary><b>CONFIG: Set or fix the IP plan gateway / vmIPOffset</b></summary>
-
-
-`spec.ipPlan.gateway` is optional. Empty keeps the historical first host
-(`network + 1`); set it when the gateway is another address (vSphere Terraform
-commonly uses `cidrhost(cidr, -2)`). The gateway must be a usable IPv4 host
-inside `cidr` and outside the worker window. It is reserved and is never shifted
-by `vmIPOffset`.
-
-```bash
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"ipPlan":{"gateway":"11.111.12.126"}}}'
-```
-
-`spec.ipPlan.vmIPOffset` must be `>= 0` (CRD minimum `0` and controller
-validation reject negative values); a negative `--vm-ip-offset` or computed
-negative offset is also rejected by `nodescale-crgen`. Correct the plan instead
-of forcing a negative value:
-
-```bash
-kubectl patch k8sworkerpool '<pool>' --type=merge \
-  -p '{"spec":{"ipPlan":{"vmIPOffset":0,"gateway":"11.111.12.126"}}}'
-```
+Annotating an already-Terminating pool unblocks it. If a worker holds
+node-local volumes, also use `scaleDown.force: true` or the per-node
+`force-delete=true` annotation first. Deleting the CRD itself
+(`kubectl delete crd k8sworkerpools.k8s-nodescale.github.io`) deletes all pool
+objects and bypasses the finalizer; protect CRDs with the Kyverno policy in
+[`docs/kyverno-admission-policy.md`](docs/kyverno-admission-policy.md).
 
 </details>
 
