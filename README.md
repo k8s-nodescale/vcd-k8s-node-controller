@@ -248,14 +248,14 @@ older CRD prunes newer fields):
 
 ```bash
 helm show crds oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-  --version 1.6.1 | kubectl apply -f -
+  --version 1.7.0 | kubectl apply -f -
 
 helm upgrade --install nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-  --version 1.6.1 \
+  --version 1.7.0 \
   --namespace nodescale-system \
   --set platform=vcd \
   --set image.repository=registry.example.com/k8s-nodescale/vcd-k8s-node-controller \
-  --set image.tag=1.6.1 \
+  --set image.tag=1.7.0 \
   --set vcd.existingSecret=vcd-credentials \
   --set namespace.name=nodescale-system \
   --set bootstrap.create=true \
@@ -269,7 +269,7 @@ internal clusters):
 helm repo add vcd-nodescale https://k8s-nodescale.github.io/vcd-k8s-node-controller
 helm repo update
 helm upgrade --install nodescale vcd-nodescale/vcd-nodescale \
-  --version 1.6.1 --namespace nodescale-system \
+  --version 1.7.0 --namespace nodescale-system \
   --set platform=vcd --set vcd.existingSecret=vcd-credentials
 ```
 
@@ -288,7 +288,7 @@ Run `nodescale-crgen` on the **highest-numbered worker** so `replicas` and
 
 ```bash
 kubectl debug -q --profile=general node/<cluster>-wrk-<NN> -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.6 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.7 \
   -- /nodescale-crgen \
        --provider vcd \
        --template '<vcd-catalog-template>' \
@@ -423,14 +423,14 @@ must be at or below it):
 
 ```bash
 helm show crds oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-  --version 1.6.1 | kubectl apply -f -
+  --version 1.7.0 | kubectl apply -f -
 
 helm upgrade --install nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-  --version 1.6.1 \
+  --version 1.7.0 \
   --namespace nodescale-system \
   --set platform=vsphere \
   --set image.repository=registry.example.com/k8s-nodescale/vcd-k8s-node-controller \
-  --set image.tag=1.6.1 \
+  --set image.tag=1.7.0 \
   --set vsphere.existingSecret=vsphere-credentials \
   --set vsphere.folderRoot='/HUB Infrastructure/dev/k8s-test-lab' \
   --set namespace.name=nodescale-system \
@@ -449,7 +449,7 @@ Useful chart keys: `platform`, `image.repository`, `image.tag`,
 
 ```bash
 kubectl debug -q --profile=general node/<cluster>-wrk-<NN> -it \
-  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.6 \
+  --image=registry.example.com/k8s-nodescale/nodescale-crgen:0.2.7 \
   -- /nodescale-crgen \
        --provider vsphere \
        --template '<vm-template-or-inventory-path>' \
@@ -1066,7 +1066,7 @@ kubectl -n nodescale-system create secret tls '<tls-secret>' \
   --dry-run=client -o yaml | kubectl apply -f -
 
 helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-  --version 1.6.1 \
+  --version 1.7.0 \
   --namespace nodescale-system \
   --reuse-values \
   --set ui.enabled=true \
@@ -1128,7 +1128,7 @@ kubectl -n nodescale-system get ingress nodescale-ui -o yaml
 
   ```bash
   helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-    --version 1.6.1 --namespace nodescale-system --reuse-values \
+    --version 1.7.0 --namespace nodescale-system --reuse-values \
     --set ui.enabled=true \
     --set ui.ingress.enabled=false \
     --set ui.service.type=NodePort
@@ -1173,7 +1173,7 @@ The login uses the accounts from `users.yaml` (`admins` may change the pool,
 
 ```bash
 helm upgrade nodescale oci://registry.example.com/k8s-nodescale/vcd-nodescale \
-  --version 1.6.1 --namespace nodescale-system --reuse-values \
+  --version 1.7.0 --namespace nodescale-system --reuse-values \
   --set ui.enabled=false
 ```
 
@@ -1190,7 +1190,7 @@ Apply the new CRDs first (`helm upgrade` never upgrades `crds/` in place), then
 upgrade the release:
 
 ```bash
-VERSION=1.6.1
+VERSION=1.7.0
 
 helm show crds oci://registry.example.com/k8s-nodescale/vcd-nodescale \
   --version "$VERSION" | kubectl apply -f -
@@ -1208,7 +1208,7 @@ kubectl -n nodescale-system get pods -o wide
 ```
 
 If the old release values explicitly set `nodeSelector: {}`, `tolerations: []`
-or `affinity: {}`, remove those keys so the chart 1.6.1 control-plane defaults
+or `affinity: {}`, remove those keys so the chart 1.7.0 control-plane defaults
 take effect. All controller pods should run on `*-mst-*` nodes. Running workers
 are not recreated by a controller upgrade; new bootstrap behavior applies only
 to newly created/recreated VMs.

@@ -1,5 +1,5 @@
 IMAGE ?= docker.io/werton13/vcd-k8s-node-controller
-TAG ?= 1.6.1
+TAG ?= 1.7.0
 GO ?= go
 CONTROLLER_GEN ?= controller-gen
 
