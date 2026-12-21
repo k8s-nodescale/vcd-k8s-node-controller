@@ -454,6 +454,18 @@ func (r *WorkerPoolReconciler) reconcileRollout(ctx context.Context, pool *infra
 	// find out on the power-on that it cannot be resized. The check covers the
 	// batch this pass would start; workers already in flight are past it.
 	start := pending
+	// A failed step leaves its worker in the slot with Resize != nil, but the
+	// slot is no longer in flight; without this gate the next pass would take
+	// the failed worker for room and drain another healthy worker. Pause the
+	// whole roll as soon as one worker has failed when pauseOnFailure is set.
+	if rolloutPauseOnFailure(pool) {
+		for i := range pool.Status.Nodes {
+			if r := pool.Status.Nodes[i].Resize; r != nil && r.Phase == resizePhaseFailed {
+				start = nil
+				break
+			}
+		}
+	}
 	// maxUnavailable can shrink under a roll that is already wider than the new
 	// limit, so room may be negative: start nothing, keep the rest pending.
 	if room := maxUnavailable - inFlight; room <= 0 {

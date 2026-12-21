@@ -414,3 +414,33 @@ func TestARolloutPassPublishesRollingOut(t *testing.T) {
 		t.Fatalf("condition after the roll = %#v, want True/Converged", c)
 	}
 }
+
+// A failed step pauses the roll for good when pauseOnFailure is set: the failed
+// worker must not free its maxUnavailable slot and drain the next healthy
+// worker on the following pass.
+func TestRolloutDoesNotDrainNextWorkerAfterAFailure(t *testing.T) {
+	pool := testPool(2)
+	fc := &fakeCloud{failResize: true}
+	fk := &fakeKube{nodes: readyNodes("pool-wrk-01", "pool-wrk-02")}
+	r := newTestReconciler(t, fc, fk, pool)
+
+	reconcileOnce(t, r, pool)
+	updateSpec(t, r, pool, func(p *infrav1.K8sWorkerPool) { p.Spec.Flavor.CPUs = 4 })
+	reconcileOnce(t, r, pool) // start wrk-02, drain, power off
+	reconcileOnce(t, r, pool) // resize wrk-02 fails
+	reconcileOnce(t, r, pool) // another pass must not take wrk-01
+
+	got := getPool(t, r, pool)
+	if got.Status.Rollout.Phase != infrav1.RolloutPhasePaused {
+		t.Fatalf("rollout phase = %q, want Paused", got.Status.Rollout.Phase)
+	}
+	if n := nodeByName(got, "pool-wrk-02"); n == nil || n.Resize == nil || n.Resize.Phase != resizePhaseFailed {
+		t.Fatalf("pool-wrk-02 = %#v, want the failed resize", n)
+	}
+	if n := nodeByName(got, "pool-wrk-01"); n == nil || n.Resize != nil || n.Phase != infrav1.NodePhaseReady {
+		t.Fatalf("pool-wrk-01 = %#v, want it untouched while the roll is paused", n)
+	}
+	if len(fc.poweredOff) != 1 {
+		t.Fatalf("powered off %v, want only the failed worker", fc.poweredOff)
+	}
+}
