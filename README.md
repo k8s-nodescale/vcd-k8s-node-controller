@@ -1543,3 +1543,39 @@ Under `Manual`, the observed shape still appears in `status.nodes[].flavor`,
 but the controller changes nothing until you add the annotation.
 
 </details>
+
+<a id="drift-handling-profile"></a>
+
+<details>
+<summary><b>DRIFT_HANDLING: os profile drift (scenario)</b></summary>
+
+OS profile drift means a worker was built from a different `K8sWorkerProfile`
+name or profile revision hash than the pool's current `spec.profileRef`.
+`K8sWorkerProfile.spec` is immutable: change the declaration by creating a new
+profile and pointing `spec.profileRef` at it. This is separate from compute
+(flavor) drift and from `spec.rollout.strategy`.
+
+Indicators: 🟢 no automatic action / safe refusal · 🟡 action in progress / retry ·
+🔴 recreate — the worker VM is replaced and its disk data is lost.
+
+| Scenario (worker vs `spec.profileRef`) | Detected as | Manual policy (default) — Actions<br>`K8sWorkerPool {spec.rollout.strategy = Manual}` | Rolling policy — Actions<br>`K8sWorkerPool {spec.rollout.strategy = Rolling}` | Impact / notes |
+|---|---|---|---|---|
+| Worker built from another profile name or revision hash (pool switched `spec.profileRef`, profile recreated with changed spec, or worker predates the pool's profile) | `ProfileDrift=True`, reason `ProfileMismatch` | 🟢 No automatic action from the rollout strategy. Conditional action: with `spec.profileReconcile.allow=true` and annotation `k8s-nodescale.github.io/profile-reconcile=<profile>` equal to `spec.profileRef`, 🔴 recreate drifted workers one at a time | 🟢 No automatic action from the rollout strategy. Same gate and annotation required: 🔴 recreate drifted workers one at a time | While drifted: scaling, healing and rollouts are blocked; `Ready=False` reason `ProfileDrift`. Each replacement drains and deletes the old Node/VM, then recreates the same slot name and IP from the new profile. |
+| Reconcile request annotation while `spec.profileReconcile.allow=false` (default) | `ProfileReconcileRefused` | 🟢 Request refused and annotation cleared; nothing replaced | 🟢 Request refused and annotation cleared; nothing replaced | A request made while the gate is closed is not queued to fire later. |
+| Reconcile annotation names another profile than current `spec.profileRef` | `ProfileReconcileTargetChanged` | 🟢 Request cleared; nothing replaced | 🟢 Request cleared; nothing replaced | Start the reconcile again with the current profile name; the controller never follows a later `profileRef` change silently. |
+| `spec.profileRef` names a missing profile | `Ready=False`, reason `InvalidSpec` | 🟢 No replacement | 🟢 No replacement | Operator must create/restore the profile or fix `spec.profileRef`. |
+| Attempt to edit `K8sWorkerProfile.spec` | CRD validation error | 🟢 Rejected — profile spec is immutable | 🟢 Rejected — profile spec is immutable | Create a new profile object, then switch `spec.profileRef`; the pool starts reporting profile drift until reconciled. |
+| A profile-reconcile step fails (drain, delete or recreate) | `Ready=False`, reason `ProfileReconcileFailed` | 🟡 Current worker stays out of service / unsettled; next pass retries | 🟡 Current worker stays out of service / unsettled; next pass retries | The next drifted worker is not started until the current one settles; fix the cause and the reconcile continues. |
+
+**Policy settings that control OS profile drift**
+
+| Policy setting | Default | Effect on profile drift handling |
+|---|---|---|
+| `spec.profileReconcile.allow` | `false` | Gate for the destructive replacement action. When false, reconcile requests are refused; when true, a matching annotation triggers replacement. Return it to `false` after the reconcile completes. |
+| annotation `k8s-nodescale.github.io/profile-reconcile` | absent | Value must be the profile name currently in `spec.profileRef`; while present and allowed, the controller replaces drifted workers one at a time and clears the annotation when all workers match. |
+| `spec.profileRef` | existing profile | Changing it marks workers built from the old profile as drifted (`ProfileDrift=True`) and blocks scaling, healing and rollouts until reconciled. |
+| `K8sWorkerProfile.spec` | immutable | Editing a profile spec is rejected by the CRD; create a new profile object and update `spec.profileRef`. |
+| `spec.rollout.order` | `Descending` | Order in which drifted workers are replaced during profile reconcile: highest ordinal first by default (`wrk-01` last). |
+| `spec.rollout.strategy` | `Manual` | Controls compute/flavor rollouts only. Neither `Manual` nor `Rolling` replaces profile-drifted workers automatically; both require `spec.profileReconcile.allow=true` plus the matching annotation. |
+
+</details>
