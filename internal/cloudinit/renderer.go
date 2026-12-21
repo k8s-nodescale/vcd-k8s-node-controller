@@ -24,7 +24,7 @@ import (
 
 // RenderVersion is bumped whenever the rendered output changes in a way that
 // matters to a running guest. It is stamped into every generated file.
-const RenderVersion = "0.10.1"
+const RenderVersion = "0.11.0"
 
 //go:embed templates/*.tmpl
 var templatesFS embed.FS
@@ -52,6 +52,17 @@ type DiskParam struct {
 	RsyncExcludes []string
 }
 
+// UserParam is one local login account rendered into cloud-init user-data.
+type UserParam struct {
+	Name              string
+	UID               int32
+	GID               int32
+	Gecos             string
+	Shell             string
+	PasswordHash      string
+	SSHAuthorizedKeys []string
+}
+
 // Params is the full input for rendering a worker bootstrap.
 type Params struct {
 	NodeName string
@@ -68,17 +79,19 @@ type Params struct {
 	// DNSServersLine is the same list space-separated, for the resolved
 	// drop-in (systemd reads DNS= that way, not JSON).
 	DNSServersLine string
-	OSUser         string
-	OSPasswordHash string
-	// OSUserUID and OSUserGID pin the account's numeric ids; zero lets the
-	// guest allocate them. OSUserGecos is the account's display name.
-	OSUserUID   int32
-	OSUserGID   int32
-	OSUserGecos string
-	// SSHAuthorizedKeys are installed for osUser, in order. The inline
-	// spec.bootstrap.sshAuthorizedKey comes first, then every key read from
-	// spec.bootstrap.sshAuthorizedKeysRef. Empty leaves cloud-init's users
-	// module alone.
+	// Users is the full list of local login accounts to create. When non-empty
+	// it takes precedence over the legacy single-account fields below; when
+	// empty, OSUser and its fields describe one account.
+	Users []UserParam
+	// OSUser, OSPasswordHash, OSUserUID, OSUserGID, OSUserGecos and
+	// SSHAuthorizedKeys are the legacy single-account fields. They stay for
+	// callers and Params built before users existed; Render folds them into
+	// Users when Users is empty.
+	OSUser            string
+	OSPasswordHash    string
+	OSUserUID         int32
+	OSUserGID         int32
+	OSUserGecos       string
 	SSHAuthorizedKeys []string
 	SSHAllowedSources []string
 	// Timezone is the guest system time zone; empty keeps the image default.
@@ -238,6 +251,8 @@ func (r *Renderer) Stamp() string { return r.stamp }
 
 // Render returns the cloud-init user-data and the vCD customization initscript.
 func (r *Renderer) Render(p Params) (userData string, initscript string, err error) {
+	users := normalizeUsers(p)
+	p.Users = users
 	specHash := specHash8(p)
 
 	var layout bytes.Buffer
@@ -283,6 +298,12 @@ func (r *Renderer) Render(p Params) (userData string, initscript string, err err
 		sssdConfigFile = indentLines(strings.TrimSpace(p.SSSDConfig), 6)
 	}
 
+	var passwordUsers []UserParam
+	for _, u := range users {
+		if u.PasswordHash != "" {
+			passwordUsers = append(passwordUsers, u)
+		}
+	}
 	var ud bytes.Buffer
 	if err := r.userDataTpl.Execute(&ud, struct {
 		Params
@@ -296,9 +317,10 @@ func (r *Renderer) Render(p Params) (userData string, initscript string, err err
 		SysctlFile      string
 		FullConfigFile  string
 		SSSDConfigFile  string
+		PasswordUsers   []UserParam
 	}{p, r.stamp, indentLines(layout.String(), 6), indentLines(ensure.String(), 6),
 		indentLines(grow.String(), 6), indentLines(growData.String(), 6),
-		indentLines(ds.String(), 6), caFiles, sysctlFile, fullConfigFile, sssdConfigFile}); err != nil {
+		indentLines(ds.String(), 6), caFiles, sysctlFile, fullConfigFile, sssdConfigFile, passwordUsers}); err != nil {
 		return "", "", fmt.Errorf("render user-data: %w", err)
 	}
 	gz, err := base64Gzip(ud.Bytes())
@@ -319,6 +341,36 @@ func (r *Renderer) Render(p Params) (userData string, initscript string, err err
 	return ud.String(), is.String(), nil
 }
 
+// normalizeUsers resolves the effective account list. The legacy single
+// account remains supported: when Users is empty, OSUser becomes the one user.
+// Empty shells default to /bin/bash, and slices are copied so a render cannot
+// alias or mutate the caller's Params.
+func normalizeUsers(p Params) []UserParam {
+	var out []UserParam
+	if len(p.Users) > 0 {
+		out = make([]UserParam, 0, len(p.Users))
+		for _, u := range p.Users {
+			u.SSHAuthorizedKeys = append([]string(nil), u.SSHAuthorizedKeys...)
+			out = append(out, u)
+		}
+	} else if p.OSUser != "" {
+		out = []UserParam{{
+			Name:              p.OSUser,
+			UID:               p.OSUserUID,
+			GID:               p.OSUserGID,
+			Gecos:             p.OSUserGecos,
+			PasswordHash:      p.OSPasswordHash,
+			SSHAuthorizedKeys: append([]string(nil), p.SSHAuthorizedKeys...),
+		}}
+	}
+	for i := range out {
+		if strings.TrimSpace(out[i].Shell) == "" {
+			out[i].Shell = "/bin/bash"
+		}
+	}
+	return out
+}
+
 // specHash8 identifies the *spec* a guest was built from, deliberately
 // excluding secrets (the join token) and the credentials: a re-created VM with
 // a fresh token must not look like "the same instance" to cloud-init, and a
@@ -327,13 +379,19 @@ func specHash8(p Params) string {
 	var b strings.Builder
 	for _, f := range []string{
 		p.NodeName, p.NodeIP, p.CIDRPrefix, p.GatewayIP, p.NICName,
-		p.DNSServersJSON, p.OSUser, p.K8sVersion, p.K8sMinorRepo, p.JoinEndpoint,
+		p.DNSServersJSON, p.K8sVersion, p.K8sMinorRepo, p.JoinEndpoint,
 		p.K8sAptSource, p.K8sAptKeyURL, p.ContainerdVersion, p.CriToolsVersion,
 		p.Timezone, p.SSSDConfig, strings.Join(p.SudoersGroups, ","),
 		strings.Join(p.AccessGroups, ","),
 	} {
 		b.WriteString(f)
 		b.WriteByte('|')
+	}
+	// Every local account is part of the identity: a recreated VM with another
+	// account set, uid/gid, password hash or key list is not the same instance.
+	for _, u := range normalizeUsers(p) {
+		fmt.Fprintf(&b, "%s:%d:%d:%s:%s:%s:%s|", u.Name, u.UID, u.GID, u.Gecos, u.Shell,
+			u.PasswordHash, strings.Join(u.SSHAuthorizedKeys, "\n"))
 	}
 	for _, d := range p.Disks {
 		fmt.Fprintf(&b, "%d:%d/%s/%s/%s/%s/%s/%d/%s|",
@@ -342,10 +400,6 @@ func specHash8(p Params) string {
 	}
 	// The guest policy is part of the identity too: a recreated VM whose NTP,
 	// CA bundle or containerd config changed is not "the same instance".
-	// The authorized keys are identity too: a recreated VM with another key set
-	// is not "the same instance".
-	b.WriteString(strings.Join(p.SSHAuthorizedKeys, "\n"))
-	b.WriteByte('|')
 	b.WriteString(strings.Join(p.NTPServers, ","))
 	b.WriteByte('|')
 	b.WriteString(strings.Join(p.CACerts, ","))

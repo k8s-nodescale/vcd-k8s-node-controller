@@ -5,31 +5,32 @@ hostname: {{ .NodeName }}
 fqdn: {{ .NodeName }}
 
 users:
-  - name: {{ .OSUser }}
+{{- range .Users }}
+  - name: {{ .Name }}
     groups: [sudo]
-    shell: /bin/bash
-    {{- if .OSUserGecos }}
+    shell: {{ .Shell }}
+    {{- if .Gecos }}
     # The Terraform path passes vm_user_displayname; the same value here keeps
     # the account's GECOS identical whichever path built the worker.
-    gecos: "{{ .OSUserGecos }}"
+    gecos: "{{ .Gecos }}"
     {{- end }}
-    {{- if .OSUserUID }}
+    {{- if .UID }}
     # Pinned, because useradd's allocation depends on creation order: the
     # Terraform path creates another account first, so the same image produced
     # uid 1003 there and 1002 here.
-    uid: {{ .OSUserUID }}
+    uid: {{ .UID }}
     {{- end }}
-    {{- if .OSUserGID }}
+    {{- if .GID }}
     # cloud-init cannot set a gid; the group is created in bootcmd with the
     # declared one, and this makes it the account's primary group.
-    primary_group: {{ .OSUser }}
+    primary_group: {{ .Name }}
     {{- end }}
     # cloud-init locks the account when a passwd hash is set unless this is
     # false; a locked account cannot authenticate for sudo, which the operator
     # needs on a guest that failed a stage.
     lock_passwd: false
-    {{- if .OSPasswordHash }}
-    passwd: {{ .OSPasswordHash }}
+    {{- if .PasswordHash }}
+    passwd: {{ .PasswordHash }}
     {{- end }}
     {{- if .SSHAuthorizedKeys }}
     ssh_authorized_keys:
@@ -37,26 +38,27 @@ users:
       - {{ . }}
       {{- end }}
     {{- end }}
-
+{{- end }}
 # The Terraform baseline allows password login, and an operator locked out of a
 # worker that failed a stage needs it. Key-only would be a different policy than
 # the one the cluster's own images are built with.
 ssh_pwauth: true
 
-{{- if .OSPasswordHash }}
-# The image may already carry the account (the Terraform images create it).
-# cloud-init's users module leaves an existing account's password alone, so the
-# hash from the pool has to be applied through chpasswd as well - otherwise a
-# worker built by the controller has a locked-out or unknown password while the
-# spec says which one it must have.
+{{- if .PasswordUsers }}
+# The image may already carry the account(s) (the Terraform images create
+# them). cloud-init's users module leaves an existing account's password alone,
+# so the hash from the profile has to be applied through chpasswd as well -
+# otherwise a worker built by the controller has a locked-out or unknown
+# password while the spec says which one it must have.
 chpasswd:
   expire: false
   users:
-    - name: {{ .OSUser }}
-      password: {{ .OSPasswordHash }}
+{{- range .PasswordUsers }}
+    - name: {{ .Name }}
+      password: {{ .PasswordHash }}
       type: hash
 {{- end }}
-
+{{- end }}
 # Same apt policy as the Terraform baseline: retry a slow mirror, wait for the
 # dpkg lock instead of failing, and never update or upgrade on its own.
 apt:
@@ -77,13 +79,15 @@ package_upgrade: false
 # customization-phases.md §4.2 - work that can fail slowly or needs a retry
 # belongs in a systemd unit, not here.
 bootcmd:
-{{- if .OSUserGID }}
-  # The account's group must exist before the users module runs, and cloud-init
-  # offers no gid field: create it with the declared id. Already a group is not
-  # an error - the id is then whatever the image had (a collision the image
-  # itself would have reported).
+  # Each account's primary group must exist before the users module runs, and
+  # cloud-init offers no gid field: create it with the declared id. Already a
+  # group is not an error - the id is then whatever the image had (a collision
+  # the image itself would have reported).
+{{- range .Users }}
+{{- if .GID }}
   - |
-    groupadd -g {{ .OSUserGID }} {{ .OSUser }} 2>/dev/null || true
+    groupadd -g {{ .GID }} {{ .Name }} 2>/dev/null || true
+{{- end }}
 {{- end }}
   # The Terraform baseline owns /etc/netplan/01-netplan.yaml from cloud-init and
   # deletes the image's 50-cloud-init.yaml there; vCD's own 99-netcfg-vmware.yaml
@@ -98,14 +102,14 @@ bootcmd:
     chmod 600 /etc/netplan/01-netplan.yaml
     rm -f /etc/netplan/50-cloud-init.yaml
     netplan apply || true
-{{- if .OSPasswordHash }}
+{{- if .PasswordUsers }}
   # Early and unconditional: a worker whose disk stage fails must still be
-  # reachable with the password the pool says it has. The users module skips an
-  # account the image already carries, so the hash is applied here as well. The
-  # hash is single-quoted: unquoted, the shell expands "$6$..." into nothing and
-  # chpasswd receives a corrupted hash.
+  # reachable with the passwords the profile says it has. The users module
+  # skips an account the image already carries, so the hashes are applied here
+  # as well. Each hash is single-quoted: unquoted, the shell expands "$6$..."
+  # into nothing and chpasswd receives a corrupted hash.
   - |
-    printf '%s\n' '{{ .OSUser }}:{{ .OSPasswordHash }}' | chpasswd -e || true
+    printf '%s\n'{{ range .PasswordUsers }} '{{ .Name }}:{{ .PasswordHash }}'{{ end }} | chpasswd -e || true
 {{- end }}
   # The image ships /etc/security/access.conf with a deny-all line (sometimes
   # commented out) and pam_access enabled for login and sshd, so an account
@@ -123,7 +127,9 @@ bootcmd:
         echo "+:${entry}:ALL" >> "$ACCESS"
       fi
     }
-    add_access '{{ .OSUser }}'
+{{- range .Users }}
+    add_access '{{ .Name }}'
+{{- end }}
 {{- range .AccessGroups }}
     add_access '{{ . }}'
 {{- end }}
@@ -157,13 +163,15 @@ write_files:
   # worker has to be rescued by hand. 0600 because sshd refuses a group- or
   # world-writable include file. The matching apt policy is written by the
   # pre-requisites script, after the Pro packages that own 10periodic are gone.
-  - path: /etc/sudoers.d/{{ .OSUser }}
+{{- range .Users }}
+  - path: /etc/sudoers.d/{{ .Name }}
     permissions: '0440'
     content: |
       # Written by the node controller, mirroring the Terraform baseline so a
       # worker that failed a stage can be inspected without a password prompt.
-      Defaults:{{ .OSUser }} !requiretty
-      {{ .OSUser }} ALL=(ALL) NOPASSWD: ALL
+      Defaults:{{ .Name }} !requiretty
+      {{ .Name }} ALL=(ALL) NOPASSWD: ALL
+{{- end }}
 
   - path: /etc/ssh/sshd_config.d/01-k8s-auth.conf
     content: |

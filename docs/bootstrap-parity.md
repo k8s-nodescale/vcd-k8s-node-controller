@@ -19,20 +19,29 @@ for a worker on this path.
 
 ## Account and access
 
+A worker profile may declare several local accounts with
+`spec.bootstrap.users[]` (each with pinned `uid`/`gid`, `shell`, `passwordHash`
+and `sshAuthorizedKeys`). A non-empty list is the complete declaration; the
+legacy `osUser`/`osUserUid`/`osUserGid`/`osUserGecos`/`osPasswordHash`/
+`sshAuthorizedKey`/`sshAuthorizedKeysRef` fields remain for existing
+single-account profiles and are ignored when `users` is set. `crgen` skips the
+image baseline account `local`, and the controller refuses any profile that
+names it.
+
 | # | Option | Where the baseline sets it | Controller | Note |
 | --- | --- | --- | --- | --- |
-| 1 | Operator account, shell, `sudo` group | TF `users` | **yes** | `bootstrap.osUser`, `users` module |
-| 2 | Account password, `lock_passwd: false` | TF `passwd`, `lock_passwd` | **yes** | `bootstrap.osPasswordHash`; `users` + `chpasswd` (an image that already has the account keeps its own hash otherwise) |
-| 3 | Passwordless sudo | TF `/etc/sudoers.d/<user>` | **yes** | `/etc/sudoers.d/<user>`, `NOPASSWD: ALL`, mode 0440 |
-| 4 | `Defaults:<user> !requiretty` | TF `/etc/sudoers.d/<user>` | **yes** | same file |
+| 1 | Operator account, shell, `sudo` group | TF `users` | **yes** | `bootstrap.users[]`, or legacy `bootstrap.osUser`; `users` module, each account gets its shell and `sudo` group |
+| 2 | Account password, `lock_passwd: false` | TF `passwd`, `lock_passwd` | **yes** | per-account `passwordHash` (or legacy `bootstrap.osPasswordHash`); `users` + `chpasswd` for every account with a hash (an image that already has an account keeps its own hash otherwise) |
+| 3 | Passwordless sudo | TF `/etc/sudoers.d/<user>` | **yes** | `/etc/sudoers.d/<user>` for every declared account, `NOPASSWD: ALL`, mode 0440 |
+| 4 | `Defaults:<user> !requiretty` | TF `/etc/sudoers.d/<user>` | **yes** | same per-account file |
 | 5 | L2 support group sudoers (`%0000-dl-unixauth-l2paas`) | TF `/etc/sudoers.d/0000-dl-unixauth-l2paas` | **no** | group comes from AD/the image; a cluster-wide group policy is not per-pool |
-| 6 | `local` service account | TF `users: - name: local` | **no** | deliberate: a service account with a password is not an operator account |
-| 7 | PAM `access.conf` `+:<user>:ALL` ahead of `-:ALL:ALL` | TF `runcmd` | **yes** | `bootcmd`; without it console and SSH deny every login |
+| 6 | `local` service account | TF `users: - name: local` | **no** | deliberate: a service account with a password is not an operator account; `crgen` strips it and the controller refuses a profile naming it |
+| 7 | PAM `access.conf` `+:<user>:ALL` ahead of `-:ALL:ALL` | TF `runcmd` | **yes** | `bootcmd` adds one line per declared account; without it console and SSH deny every login |
 | 8 | PAM `access.conf` for the L2 group | TF `runcmd` | **no** | inherited from the image |
 | 9 | SSH password authentication | TF `runcmd` + `ssh_pwauth` | **yes** | `ssh_pwauth: true` + drop-in |
 | 10 | sshd drop-in (pubkey, password, kbd-interactive, no root) | TF `runcmd` (sed on `sshd_config.d`) | **yes** | `/etc/ssh/sshd_config.d/01-k8s-auth.conf`, mode 0600 |
 | 11 | sshd `AllowUsers` sources (`allowed_ssh_ips`) | TF `runcmd` | **yes** | `bootstrap.sshAllowedSources[]`, each appended once |
-| 12 | SSH authorized key | TF `ssh_authorized_keys` | **yes** | `bootstrap.sshAuthorizedKey`, plus `bootstrap.sshAuthorizedKeysRef` for keys held in a ConfigMap/Secret (render 0.7.0) |
+| 12 | SSH authorized key | TF `ssh_authorized_keys` | **yes** | per-account `users[].sshAuthorizedKeys`, or legacy `bootstrap.sshAuthorizedKey` plus `bootstrap.sshAuthorizedKeysRef` for keys held in a ConfigMap/Secret (render 0.7.0) |
 | 13 | `systemctl restart sshd` | TF `runcmd` | **partial** | no restart in early boot: the drop-in is read by the next connection, and sshd is started by the image long after cloud-init wrote it |
 | 14 | `sssd` restart | TF `runcmd` | **n/a** | no sssd in this path |
 
@@ -138,7 +147,7 @@ installation policy:
 
 | Baseline variable | Controller |
 | --- | --- |
-| `vm_user_name`, `vm_user_password`, `vm_user_ssh_key` | `spec.bootstrap.osUser`, `osPasswordHash`, `sshAuthorizedKey` (+ `sshAuthorizedKeysRef` for a key store) |
+| `vm_user_name`, `vm_user_password`, `vm_user_ssh_key` | `spec.bootstrap.users[]` (`name`, `uid`, `gid`, `gecos`, `shell`, `passwordHash`, `sshAuthorizedKeys`), or the legacy single-account `spec.bootstrap.osUser`, `osUserUid`, `osUserGid`, `osUserGecos`, `osPasswordHash`, `sshAuthorizedKey` (+ `sshAuthorizedKeysRef` for a key store) |
 | `ssh_ips` | `spec.bootstrap.sshAllowedSources` |
 | `ntp.servers` | `spec.bootstrap.ntpServers`, default in `bootstrap.yaml` |
 | `ca_certs.trusted` | `spec.bootstrap.caBundleRef` / chart `bootstrap.caBundle` |

@@ -755,3 +755,178 @@ func headLines(s string, n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// A profile may carry several local accounts. Each one must keep its pinned
+// uid/gid, shell, GECOS, password hash and keys; every account gets its own
+// sudoers file and access.conf line, and every password hash is applied through
+// both the users module and chpasswd. The legacy single-account fields are
+// ignored when Users is set.
+func TestMultipleUsersRenderAccountsAndIdentity(t *testing.T) {
+	p := testParams()
+	p.OSUser = "legacy-user"
+	p.OSPasswordHash = "legacy-hash"
+	p.OSUserUID = 1999
+	p.OSUserGID = 1998
+	p.OSUserGecos = "legacy gecos"
+	p.SSHAuthorizedKeys = []string{"ssh-ed25519 AAAA-LEGACY legacy@example.com"}
+	p.Users = []UserParam{
+		{
+			Name: "alice", UID: 1002, GID: 1003, Gecos: "cluster admin",
+			Shell: "/bin/bash", PasswordHash: "$6$alice$hash",
+			SSHAuthorizedKeys: []string{
+				"ssh-ed25519 AAAA-ALICE alice@example.com",
+				"ssh-ed25519 AAAA-ALICE2 alice2@example.com",
+			},
+		},
+		{
+			Name: "bob", UID: 1004, GID: 1005, Gecos: "deploy user",
+			Shell:             "/bin/sh",
+			SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA-BOB bob@example.com"},
+		},
+		{
+			Name: "carol", UID: 1006, GID: 1007, PasswordHash: "$6$carol$hash",
+		},
+	}
+
+	ud, _ := mustRender(t, p)
+	var parsed struct {
+		Users []struct {
+			Name              string   `json:"name"`
+			Groups            []string `json:"groups"`
+			Shell             string   `json:"shell"`
+			Gecos             string   `json:"gecos"`
+			UID               int32    `json:"uid"`
+			PrimaryGroup      string   `json:"primary_group"`
+			LockPasswd        *bool    `json:"lock_passwd"`
+			Passwd            string   `json:"passwd"`
+			SSHAuthorizedKeys []string `json:"ssh_authorized_keys"`
+		} `json:"users"`
+		Chpasswd struct {
+			Expire bool `json:"expire"`
+			Users  []struct {
+				Name     string `json:"name"`
+				Password string `json:"password"`
+				Type     string `json:"type"`
+			} `json:"users"`
+		} `json:"chpasswd"`
+	}
+	if err := yaml.Unmarshal([]byte(ud), &parsed); err != nil {
+		t.Fatalf("multi-user user-data is not valid YAML: %v", err)
+	}
+	if len(parsed.Users) != 3 {
+		t.Fatalf("rendered %d users, want 3:\n%s", len(parsed.Users), headLines(ud, 60))
+	}
+	want := []struct {
+		name, shell, gecos, passwd string
+		uid, gid                   int32
+		keys                       []string
+	}{
+		{"alice", "/bin/bash", "cluster admin", "$6$alice$hash", 1002, 1003, []string{"ssh-ed25519 AAAA-ALICE alice@example.com", "ssh-ed25519 AAAA-ALICE2 alice2@example.com"}},
+		{"bob", "/bin/sh", "deploy user", "", 1004, 1005, []string{"ssh-ed25519 AAAA-BOB bob@example.com"}},
+		{"carol", "/bin/bash", "", "$6$carol$hash", 1006, 1007, nil},
+	}
+	for i, w := range want {
+		got := parsed.Users[i]
+		if got.Name != w.name || got.UID != w.uid || got.Shell != w.shell || got.Gecos != w.gecos || got.Passwd != w.passwd {
+			t.Errorf("users[%d] = %+v, want name=%q uid=%d shell=%q gecos=%q passwd=%q", i, got, w.name, w.uid, w.shell, w.gecos, w.passwd)
+		}
+		if len(got.Groups) != 1 || got.Groups[0] != "sudo" {
+			t.Errorf("users[%d].groups = %v, want [sudo]", i, got.Groups)
+		}
+		if got.PrimaryGroup != w.name {
+			t.Errorf("users[%d].primary_group = %q, want %q", i, got.PrimaryGroup, w.name)
+		}
+		if got.LockPasswd == nil || *got.LockPasswd {
+			t.Errorf("users[%d].lock_passwd must be false", i)
+		}
+		if len(got.SSHAuthorizedKeys) != len(w.keys) {
+			t.Errorf("users[%d].ssh_authorized_keys = %v, want %v", i, got.SSHAuthorizedKeys, w.keys)
+		} else {
+			for j := range w.keys {
+				if got.SSHAuthorizedKeys[j] != w.keys[j] {
+					t.Errorf("users[%d].ssh_authorized_keys[%d] = %q, want %q", i, j, got.SSHAuthorizedKeys[j], w.keys[j])
+				}
+			}
+		}
+	}
+
+	if len(parsed.Chpasswd.Users) != 2 {
+		t.Fatalf("chpasswd.users = %+v, want alice and carol only", parsed.Chpasswd.Users)
+	}
+	for i, wantName := range []string{"alice", "carol"} {
+		gu := parsed.Chpasswd.Users[i]
+		if gu.Name != wantName || gu.Type != "hash" || gu.Password != "$6$"+wantName+"$hash" {
+			t.Errorf("chpasswd.users[%d] = %+v, want %s hash", i, gu, wantName)
+		}
+	}
+
+	for _, s := range []string{
+		"groupadd -g 1003 alice",
+		"groupadd -g 1005 bob",
+		"groupadd -g 1007 carol",
+		"add_access 'alice'",
+		"add_access 'bob'",
+		"add_access 'carol'",
+		"printf '%s\\n' 'alice:$6$alice$hash' 'carol:$6$carol$hash' | chpasswd -e",
+	} {
+		if !strings.Contains(ud, s) {
+			t.Errorf("multi-user user-data lacks %q", s)
+		}
+	}
+	for _, forbidden := range []string{"legacy-user", "legacy-hash", "AAAA-LEGACY", "uid: 1999", "groupadd -g 1998", "legacy gecos"} {
+		if strings.Contains(ud, forbidden) {
+			t.Errorf("legacy account field %q leaked into multi-user user-data", forbidden)
+		}
+	}
+
+	files := userDataFiles(t, ud)
+	for _, name := range []string{"alice", "bob", "carol"} {
+		content, ok := files["/etc/sudoers.d/"+name]
+		if !ok {
+			t.Errorf("/etc/sudoers.d/%s is missing", name)
+			continue
+		}
+		for _, s := range []string{"Defaults:" + name + " !requiretty", name + " ALL=(ALL) NOPASSWD: ALL"} {
+			if !strings.Contains(content, s) {
+				t.Errorf("/etc/sudoers.d/%s lacks %q:\n%s", name, s, content)
+			}
+		}
+	}
+}
+
+// Every account field is part of the guest identity: a recreated VM with a
+// different account list, pinned id, shell, GECOS, password hash or key set is
+// not the same instance.
+func TestUserListChangesRenderIdentity(t *testing.T) {
+	base := testParams()
+	base.Users = []UserParam{
+		{
+			Name: "alice", UID: 1002, GID: 1003, Gecos: "cluster admin",
+			Shell: "/bin/bash", PasswordHash: "$6$alice$hash",
+			SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA-ALICE alice@example.com"},
+		},
+		{Name: "bob", UID: 1004, GID: 1005, Shell: "/bin/sh"},
+	}
+	baseHash := specHash8(base)
+	mutations := map[string]func(*Params){
+		"different uid":      func(p *Params) { p.Users[0].UID = 2100 },
+		"different gid":      func(p *Params) { p.Users[0].GID = 2101 },
+		"different gecos":    func(p *Params) { p.Users[0].Gecos = "other admin" },
+		"different shell":    func(p *Params) { p.Users[0].Shell = "/bin/sh" },
+		"different password": func(p *Params) { p.Users[0].PasswordHash = "$6$other$hash" },
+		"different key":      func(p *Params) { p.Users[0].SSHAuthorizedKeys = []string{"ssh-ed25519 AAAA-OTHER other@example.com"} },
+		"additional account": func(p *Params) {
+			p.Users = append(p.Users, UserParam{Name: "carol", UID: 1006, GID: 1007})
+		},
+		"reordered accounts": func(p *Params) { p.Users[0], p.Users[1] = p.Users[1], p.Users[0] },
+	}
+	for name, mutate := range mutations {
+		p := base
+		p.Users = make([]UserParam, len(base.Users))
+		copy(p.Users, base.Users)
+		mutate(&p)
+		if specHash8(p) == baseHash {
+			t.Errorf("%s did not change the render identity", name)
+		}
+	}
+}

@@ -181,16 +181,28 @@ kubectl -n nodescale-system delete secret nodescale-ui-initial-passwords
 
 The chart renders the installation-wide `nodescale-bootstrap` ConfigMap
 (`bootstrap.create=true`, `bootstrap.configMapName=nodescale-bootstrap`). Its
-`bootstrap.yaml` has the same keys as `spec.bootstrap`; a pool overrides per
-field:
+`bootstrap.yaml` carries the installation-wide guest policy keys
+(`sshAllowedSources`, `ntpServers`, `timezone`, `sssdConfigRef`,
+`sudoersGroups`, `accessGroups`, `sysctls`, `kernelModules`, `caBundleRef`,
+`containerd`, `apt`). A pool's `spec.bootstrap` accepts those same policy
+fields plus the account and key fields, and overrides per field:
 
-`osUser`, `osUserUid`, `osUserGid`, `osUserGecos`, `osPasswordHash`,
+`osUser`, `osUserUid`, `osUserGid`, `osUserGecos`, `osPasswordHash`, `users`,
 `sshAuthorizedKey`, `sshAuthorizedKeysRef`, `sshAllowedSources`, `nicName`,
 `dns`, `ntpServers`, `timezone`, `sssdConfigRef`, `sudoersGroups`,
 `accessGroups`, `k8sVersion`, `k8sMinorRepo`, `criToolsVersion`,
 `k8sAptSource`, `k8sAptKeyUrl`, `containerd` (`version`, `sandboxImage`,
 `insecureSkipVerify`, `mirrors`, `configRef`), `apt` (`mirror`, `suites`,
 `components`), `sysctls`, `kernelModules`, `caBundleRef`.
+
+`users` is the multi-account form of `spec.bootstrap`: each item has `name`
+and optional `uid`, `gid`, `gecos`, `shell`, `passwordHash` and
+`sshAuthorizedKeys`. When non-empty it is the complete account declaration and
+the legacy `osUser`/`osUserUid`/`osUserGid`/`osUserGecos`/`osPasswordHash`/
+`sshAuthorizedKey`/`sshAuthorizedKeysRef` fields are ignored. Existing
+single-account profiles keep the legacy fields and their profile revision.
+`local` is the image's baseline account and is refused, as are duplicate names
+and duplicate non-zero uids/gids.
 
 Common installation values:
 
@@ -368,13 +380,17 @@ viewer: <viewer-password>' \
 **4. Guest bootstrap artifacts (optional)**
 
 The chart renders `nodescale-bootstrap` (`bootstrap.create=true`,
-`bootstrap.configMapName=nodescale-bootstrap`) with `bootstrap.defaults` keys:
-`osUser`, `osUserUid`, `osUserGid`, `osUserGecos`, `osPasswordHash`,
+`bootstrap.configMapName=nodescale-bootstrap`). Its `bootstrap.defaults`
+carries the installation-wide guest policy keys; a pool's `spec.bootstrap`
+accepts the same policy fields plus the account and key fields:
+`osUser`, `osUserUid`, `osUserGid`, `osUserGecos`, `osPasswordHash`, `users`,
 `sshAuthorizedKey`, `sshAuthorizedKeysRef`, `sshAllowedSources`, `nicName`,
 `dns`, `ntpServers`, `timezone`, `sssdConfigRef`, `sudoersGroups`,
 `accessGroups`, `k8sVersion`, `k8sMinorRepo`, `criToolsVersion`,
 `k8sAptSource`, `k8sAptKeyUrl`, `containerd`, `apt`, `sysctls`,
-`kernelModules`, `caBundleRef`.
+`kernelModules`, `caBundleRef`. The account declaration (`users` or the legacy
+single-account fields) is per pool/profile and follows the vCD description
+above.
 
 ```bash
 --set-file bootstrap.caBundle=/path/to/ca-bundle.pem
@@ -850,10 +866,10 @@ kubectl -n nodescale-system create secret generic '<prefix>-sssd' \
 per line; rotate the store without editing the pool. The keys are still embedded
 in the cloud-init user-data of the next worker.
 
-To change profile fields (`osUser`, versions, sysctls, mirrors, CA/SSSD refs,
-etc.) create a new immutable `K8sWorkerProfile` and follow "Point the pool at a
-new profile". To apply updated defaults/CA/SSSD to one existing worker, replace
-it:
+To change profile fields (`osUser`, `users`, versions, sysctls, mirrors, CA/SSSD
+refs, etc.) create a new immutable `K8sWorkerProfile` and follow "Point the pool
+at a new profile". To apply updated defaults/CA/SSSD to one existing worker,
+replace it:
 
 ```bash
 kubectl annotate node '<node-name>' k8s-nodescale.github.io/replace-worker=true --overwrite

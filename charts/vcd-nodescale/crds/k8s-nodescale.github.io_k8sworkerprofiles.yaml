@@ -370,6 +370,58 @@ spec:
                   Timezone is the guest system time zone, e.g. Europe/Moscow. Empty keeps
                   the image default.
                 type: string
+              users:
+                description: |-
+                  Users is the complete list of local login accounts the worker must
+                  carry. When non-empty it replaces the legacy single-account fields
+                  (osUser, osUserUid, osUserGid, osUserGecos, osPasswordHash,
+                  sshAuthorizedKey and sshAuthorizedKeysRef), which are then ignored by the
+                  renderer. The legacy fields still describe the primary account for older
+                  controllers, so a profile may set both. When empty, the legacy fields
+                  describe the one account as before.
+                items:
+                  description: |-
+                    LocalUserConfig is one local login account carried by a worker profile.
+                    UID and GID are pinned so a controller-built worker creates the account with
+                    the same numeric ids as the worker the profile was discovered from,
+                    regardless of account creation order.
+                  properties:
+                    gecos:
+                      description: Gecos is the account's display name (the GECOS
+                        field).
+                      type: string
+                    gid:
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    name:
+                      description: Name is the local login name. Each name must be
+                        unique in users.
+                      type: string
+                    passwordHash:
+                      description: PasswordHash is the /etc/shadow hash installed
+                        for the account.
+                      type: string
+                    shell:
+                      description: Shell is the login shell. Empty uses /bin/bash.
+                      type: string
+                    sshAuthorizedKeys:
+                      description: SSHAuthorizedKeys are installed for the account,
+                        in order.
+                      items:
+                        type: string
+                      type: array
+                    uid:
+                      description: |-
+                        UID and GID pin the account's numeric ids. Zero lets cloud-init allocate
+                        them; non-zero values must be unique across users.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                  required:
+                  - name
+                  type: object
+                type: array
             type: object
             x-kubernetes-validations:
             - message: 'K8sWorkerProfile spec is immutable: create a new profile and

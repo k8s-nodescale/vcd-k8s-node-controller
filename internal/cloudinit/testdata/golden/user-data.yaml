@@ -1,5 +1,5 @@
 #cloud-config
-# render=0.10.1 hash=2f52d0c8bd6f
+# render=0.11.0 hash=2a75cbbb4790
 preserve_hostname: false
 hostname: pool-wrk-01
 fqdn: pool-wrk-01
@@ -22,12 +22,10 @@ users:
     # false; a locked account cannot authenticate for sudo, which the operator
     # needs on a guest that failed a stage.
     lock_passwd: false
-
 # The Terraform baseline allows password login, and an operator locked out of a
 # worker that failed a stage needs it. Key-only would be a different policy than
 # the one the cluster's own images are built with.
 ssh_pwauth: true
-
 # Same apt policy as the Terraform baseline: retry a slow mirror, wait for the
 # dpkg lock instead of failing, and never update or upgrade on its own.
 apt:
@@ -48,10 +46,10 @@ package_upgrade: false
 # customization-phases.md §4.2 - work that can fail slowly or needs a retry
 # belongs in a systemd unit, not here.
 bootcmd:
-  # The account's group must exist before the users module runs, and cloud-init
-  # offers no gid field: create it with the declared id. Already a group is not
-  # an error - the id is then whatever the image had (a collision the image
-  # itself would have reported).
+  # Each account's primary group must exist before the users module runs, and
+  # cloud-init offers no gid field: create it with the declared id. Already a
+  # group is not an error - the id is then whatever the image had (a collision
+  # the image itself would have reported).
   - |
     groupadd -g 1003 ubuntu 2>/dev/null || true
   # The Terraform baseline owns /etc/netplan/01-netplan.yaml from cloud-init and
@@ -723,7 +721,7 @@ write_files:
       LOG=/var/log/k8s-node-prereqs.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting prerequisites render=0.10.1 hash=2f52d0c8bd6f"
+      log "starting prerequisites render=0.11.0 hash=2a75cbbb4790"
 
       # 0. The virtual disk may be bigger than the template's partition table:
       #    a 20 GiB clone of an 8 GiB image leaves / at 7.6 GiB and the apt
@@ -1029,7 +1027,7 @@ write_files:
       LOG=/var/log/k8s-node-join.log
       exec >>"$LOG" 2>&1
       log() { echo "[$(date -Is)] $*"; }
-      log "starting join render=0.10.1 hash=2f52d0c8bd6f"
+      log "starting join render=0.11.0 hash=2a75cbbb4790"
 
       MARKER=/etc/kubernetes/kubeadm-joined
       if [[ -f "$MARKER" ]]; then

@@ -632,3 +632,295 @@ func TestEffectiveBootstrapReadsSSSDConfigRef(t *testing.T) {
 		t.Fatalf("err = %v, want it to name spec.bootstrap.sssdConfigRef", err)
 	}
 }
+
+func TestValidateGuestUsers(t *testing.T) {
+	cases := []struct {
+		name  string
+		users []infrav1.LocalUserConfig
+		want  string
+	}{
+		{
+			name: "valid multiple accounts",
+			users: []infrav1.LocalUserConfig{
+				{
+					Name: "alice", UID: 1002, GID: 1003, Gecos: "cluster admin",
+					Shell: "/bin/bash", PasswordHash: "$6$alice$hash",
+					SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA-ALICE alice@example.com"},
+				},
+				{Name: "bob", UID: 1004, GID: 1005},
+			},
+		},
+		{
+			name: "zero ids are left to cloud-init",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice"},
+				{Name: "bob"},
+			},
+		},
+		{
+			name:  "empty name",
+			users: []infrav1.LocalUserConfig{{Name: ""}},
+			want:  "not a valid login name",
+		},
+		{
+			name:  "name with a space",
+			users: []infrav1.LocalUserConfig{{Name: "bad name"}},
+			want:  "not a valid login name",
+		},
+		{
+			name: "duplicate name",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", UID: 1002, GID: 1003},
+				{Name: "alice", UID: 1004, GID: 1005},
+			},
+			want: "duplicates users[0]",
+		},
+		{
+			name: "negative ids",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", UID: -1},
+			},
+			want: "uid and gid must not be negative",
+		},
+		{
+			name: "duplicate uid",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", UID: 1002, GID: 1003},
+				{Name: "bob", UID: 1002, GID: 1005},
+			},
+			want: "uid: 1002 duplicates users[0]",
+		},
+		{
+			name: "duplicate gid",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", UID: 1002, GID: 1003},
+				{Name: "bob", UID: 1004, GID: 1003},
+			},
+			want: "gid: 1003 duplicates users[0]",
+		},
+		{
+			name: "gecos with a quote",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", Gecos: `ops "admin"`},
+			},
+			want: "contains a quote, backslash or newline",
+		},
+		{
+			name: "gecos with a newline",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", Gecos: "ops\nadmin"},
+			},
+			want: "contains a quote, backslash or newline",
+		},
+		{
+			name: "relative shell",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", Shell: "bash"},
+			},
+			want: "absolute shell path",
+		},
+		{
+			name: "shell with whitespace",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", Shell: "/bin/bash -c"},
+			},
+			want: "absolute shell path",
+		},
+		{
+			name: "password hash with whitespace",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", PasswordHash: "$6$hash extra"},
+			},
+			want: "must not contain whitespace or a single quote",
+		},
+		{
+			name: "password hash with a single quote",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", PasswordHash: "$6$ha'sh"},
+			},
+			want: "must not contain whitespace or a single quote",
+		},
+		{
+			name: "empty ssh key",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", SSHAuthorizedKeys: []string{"  "}},
+			},
+			want: "must be one non-empty line",
+		},
+		{
+			name: "ssh key with a newline",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA one\nssh-ed25519 AAAA two"}},
+			},
+			want: "must be one non-empty line",
+		},
+		{
+			name: "baseline local account",
+			users: []infrav1.LocalUserConfig{
+				{Name: "alice", UID: 1002, GID: 1003},
+				{Name: "local", UID: 1004, GID: 1005},
+			},
+			want: "spec.bootstrap.users[1].name",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := validateGuestUsers(tc.users)
+			if tc.want == "" {
+				if got != "" {
+					t.Fatalf("unexpected rejection: %s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want a message containing %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The worker image ships "local". A profile must never declare it as either
+// the legacy account or one of users: the controller would create or manage
+// the baseline account instead of leaving it to the image.
+func TestValidateGuestPolicyRejectsBaselineLocalAccount(t *testing.T) {
+	for name, in := range map[string]infrav1.BootstrapConfig{
+		"legacy osUser": {OSUser: "local"},
+		"users list":    {Users: []infrav1.LocalUserConfig{{Name: "alice"}, {Name: "local"}}},
+		"legacy osUser with users list": {
+			OSUser: "local",
+			Users:  []infrav1.LocalUserConfig{{Name: "alice"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := validateGuestPolicy(in)
+			if !strings.Contains(msg, "image baseline account") || !strings.Contains(msg, "must not be managed") {
+				t.Fatalf("got %q, want the baseline-account refusal", msg)
+			}
+		})
+	}
+}
+
+// effectiveBootstrap resolves the profile's users list as the complete account
+// declaration. The legacy account fields and sshAuthorizedKeysRef are ignored
+// when users is set, and the primary legacy fields mirror users[0].
+func TestEffectiveBootstrapResolvesMultipleUsers(t *testing.T) {
+	aliceKeys := []string{
+		"ssh-ed25519 AAAA-ALICE alice@example.com",
+		"ssh-ed25519 AAAA-ALICE2 alice2@example.com",
+	}
+
+	t.Run("users is the complete declaration", func(t *testing.T) {
+		r := bootstrapReconciler(t)
+		r.BootstrapConfigMap = ""
+		pool := bootstrapPool(infrav1.BootstrapConfig{
+			OSUser:           "legacy-ignored",
+			OSPasswordHash:   "legacy-hash",
+			OSUserUID:        9999,
+			OSUserGID:        9998,
+			OSUserGecos:      "legacy gecos",
+			SSHAuthorizedKey: "ssh-ed25519 AAAA-LEGACY legacy@example.com",
+			SSHAuthorizedKeysRef: &infrav1.ConfigKeyRef{
+				Kind: "Secret", Name: "missing", Key: "authorized_keys",
+			},
+			Users: []infrav1.LocalUserConfig{
+				{
+					Name: "alice", UID: 1002, GID: 1003, Gecos: "cluster admin",
+					Shell: "/bin/bash", PasswordHash: "$6$alice$hash",
+					SSHAuthorizedKeys: aliceKeys,
+				},
+				{
+					Name: "bob", UID: 1004, GID: 1005, Gecos: "deploy user",
+					Shell: "/bin/sh", PasswordHash: "$6$bob$hash",
+				},
+			},
+		})
+
+		got, err := r.effectiveBootstrap(context.Background(), pool)
+		if err != nil {
+			t.Fatalf("effectiveBootstrap: %v", err)
+		}
+		if len(got.Users) != 2 {
+			t.Fatalf("got %d users, want 2: %#v", len(got.Users), got.Users)
+		}
+		alice := got.Users[0]
+		if alice.Name != "alice" || alice.UID != 1002 || alice.GID != 1003 ||
+			alice.Gecos != "cluster admin" || alice.Shell != "/bin/bash" ||
+			alice.PasswordHash != "$6$alice$hash" || len(alice.SSHAuthorizedKeys) != 2 ||
+			alice.SSHAuthorizedKeys[0] != aliceKeys[0] || alice.SSHAuthorizedKeys[1] != aliceKeys[1] {
+			t.Fatalf("users[0] = %#v, want alice with pinned ids, shell, hash and both keys", alice)
+		}
+		bob := got.Users[1]
+		if bob.Name != "bob" || bob.UID != 1004 || bob.GID != 1005 ||
+			bob.Gecos != "deploy user" || bob.Shell != "/bin/sh" ||
+			bob.PasswordHash != "$6$bob$hash" || len(bob.SSHAuthorizedKeys) != 0 {
+			t.Fatalf("users[1] = %#v, want bob", bob)
+		}
+		if got.OSUser != "alice" || got.OSUserUID != 1002 || got.OSUserGID != 1003 ||
+			got.OSUserGecos != "cluster admin" || got.OSPasswordHash != "$6$alice$hash" {
+			t.Fatalf("legacy primary fields = user=%q uid=%d gid=%d gecos=%q hash=%q, want alice",
+				got.OSUser, got.OSUserUID, got.OSUserGID, got.OSUserGecos, got.OSPasswordHash)
+		}
+		if len(got.SSHAuthorizedKeys) != len(aliceKeys) || got.SSHAuthorizedKeys[0] != aliceKeys[0] || got.SSHAuthorizedKeys[1] != aliceKeys[1] {
+			t.Fatalf("SSHAuthorizedKeys = %v, want alice's keys only", got.SSHAuthorizedKeys)
+		}
+	})
+
+	t.Run("legacy single account still resolves to one user", func(t *testing.T) {
+		r := bootstrapReconciler(t)
+		r.BootstrapConfigMap = ""
+		pool := bootstrapPool(infrav1.BootstrapConfig{
+			OSUser:           "ops",
+			OSUserUID:        1009,
+			OSUserGID:        1010,
+			OSUserGecos:      "ops user",
+			OSPasswordHash:   "$6$ops$hash",
+			SSHAuthorizedKey: "ssh-ed25519 AAAA-OPS ops@example.com",
+		})
+		got, err := r.effectiveBootstrap(context.Background(), pool)
+		if err != nil {
+			t.Fatalf("effectiveBootstrap: %v", err)
+		}
+		if len(got.Users) != 1 {
+			t.Fatalf("got %d users, want the legacy account as one user: %#v", len(got.Users), got.Users)
+		}
+		u := got.Users[0]
+		if u.Name != "ops" || u.UID != 1009 || u.GID != 1010 || u.Gecos != "ops user" ||
+			u.PasswordHash != "$6$ops$hash" || len(u.SSHAuthorizedKeys) != 1 ||
+			u.SSHAuthorizedKeys[0] != "ssh-ed25519 AAAA-OPS ops@example.com" {
+			t.Fatalf("legacy user = %#v", u)
+		}
+		if got.OSUser != "ops" || got.OSUserUID != 1009 || got.OSUserGID != 1010 || got.OSUserGecos != "ops user" {
+			t.Fatalf("legacy primary fields = %#v", got)
+		}
+	})
+}
+
+func TestValidateSpecRequiresAnAccountDeclaration(t *testing.T) {
+	r := &WorkerPoolReconciler{}
+	pool := testPool(1)
+	pool.Spec.Bootstrap.OSUser = ""
+	if msg := r.validateSpec(pool); !strings.Contains(msg, "osUser or spec.bootstrap.users is required") {
+		t.Fatalf("msg = %q, want the account declaration error", msg)
+	}
+
+	pool.Spec.Bootstrap.Users = []infrav1.LocalUserConfig{
+		{Name: "alice", UID: 1002, GID: 1003},
+		{Name: "bob", UID: 1004, GID: 1005},
+	}
+	if msg := r.validateSpec(pool); msg != "" {
+		t.Fatalf("valid users list was rejected: %s", msg)
+	}
+
+	pool.Spec.Bootstrap.Users = []infrav1.LocalUserConfig{
+		{Name: "alice", UID: 1002, GID: 1003},
+		{Name: "alice", UID: 1004, GID: 1005},
+	}
+	if msg := r.validateSpec(pool); !strings.Contains(msg, "duplicates users[0]") {
+		t.Fatalf("msg = %q, want duplicate-name validation", msg)
+	}
+
+	pool.Spec.Bootstrap.Users = []infrav1.LocalUserConfig{{Name: "local", UID: 1002, GID: 1003}}
+	if msg := r.validateSpec(pool); !strings.Contains(msg, "image baseline account") {
+		t.Fatalf("msg = %q, want baseline-local refusal", msg)
+	}
+}

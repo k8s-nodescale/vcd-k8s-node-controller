@@ -45,6 +45,10 @@ type installationBootstrap struct {
 // installation defaults filled in and every ConfigMap/Secret reference replaced
 // by its content, ready for the renderer.
 type guestBootstrap struct {
+	// Users is the complete resolved list of local login accounts. The legacy
+	// fields below always describe Users[0] so older callers keep working.
+	Users []cloudinit.UserParam
+
 	// The account, its key, the NIC and the addresses are cluster identity:
 	// they come from the pool or from the profile the pool references.
 	OSUser         string
@@ -55,8 +59,9 @@ type guestBootstrap struct {
 	NICName        string
 	DNS            []string
 
-	// SSHAuthorizedKeys is the pool's inline key plus whatever
-	// spec.bootstrap.sshAuthorizedKeysRef holds, deduplicated.
+	// SSHAuthorizedKeys is the primary account's key list: the pool's inline
+	// key plus whatever spec.bootstrap.sshAuthorizedKeysRef holds, deduplicated.
+	// When Users is set, it is Users[0]'s list.
 	SSHAuthorizedKeys      []string
 	SSHAllowedSources      []string
 	NTPServers             []string
@@ -179,8 +184,10 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 
 	// The key list is the one bootstrap input that is never taken from the
 	// installation ConfigMap: the account and its keys describe a cluster.
+	// With a users list, each user carries its own keys and the legacy key
+	// fields are ignored (the list is the complete declaration).
 	var refKeys string
-	if spec.SSHAuthorizedKeysRef != nil {
+	if len(spec.Users) == 0 && spec.SSHAuthorizedKeysRef != nil {
 		value, err := r.readRef(ctx, spec.SSHAuthorizedKeysRef, poolNamespace)
 		if err != nil {
 			return guestBootstrap{}, fmt.Errorf("spec.bootstrap.sshAuthorizedKeysRef: %w", err)
@@ -201,12 +208,27 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		sssdConfig = value
 	}
 
+	users := resolveGuestUsers(spec, refKeys)
+	// The legacy fields stay populated even when a test calls
+	// effectiveBootstrap with a minimal spec (for example only a key ref).
+	primary := cloudinit.UserParam{
+		Name:              spec.OSUser,
+		UID:               spec.OSUserUID,
+		GID:               spec.OSUserGID,
+		Gecos:             spec.OSUserGecos,
+		PasswordHash:      spec.OSPasswordHash,
+		SSHAuthorizedKeys: cloudinit.SSHKeyLines(spec.SSHAuthorizedKey, refKeys),
+	}
+	if len(users) > 0 {
+		primary = users[0]
+	}
 	out := guestBootstrap{
-		OSUser:            spec.OSUser,
-		OSPasswordHash:    spec.OSPasswordHash,
-		OSUserUID:         spec.OSUserUID,
-		OSUserGID:         spec.OSUserGID,
-		OSUserGecos:       spec.OSUserGecos,
+		Users:             users,
+		OSUser:            primary.Name,
+		OSPasswordHash:    primary.PasswordHash,
+		OSUserUID:         primary.UID,
+		OSUserGID:         primary.GID,
+		OSUserGecos:       primary.Gecos,
 		NICName:           spec.NICName,
 		DNS:               append([]string(nil), spec.DNS...),
 		K8sVersion:        spec.K8sVersion,
@@ -214,7 +236,7 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 		CriToolsVersion:   spec.CriToolsVersion,
 		K8sAptSource:      spec.K8sAptSource,
 		K8sAptKeyURL:      spec.K8sAptKeyURL,
-		SSHAuthorizedKeys: cloudinit.SSHKeyLines(spec.SSHAuthorizedKey, refKeys),
+		SSHAuthorizedKeys: append([]string(nil), primary.SSHAuthorizedKeys...),
 		SSHAllowedSources: allowed,
 		NTPServers:        ntp,
 		CACerts:           certs,
@@ -251,6 +273,38 @@ func (r *WorkerPoolReconciler) effectiveBootstrap(ctx context.Context, pool *inf
 	out.ContainerdMirrors = cloudinit.Mirrors(containerd.Mirrors)
 	out.ContainerdInsecure = containerd.InsecureSkipVerify
 	return out, nil
+}
+
+// resolveGuestUsers turns the profile's account declaration into the resolved
+// list. A non-empty users list is the complete declaration and legacy account
+// fields are ignored. Otherwise the legacy fields describe the one account.
+func resolveGuestUsers(spec infrav1.BootstrapConfig, refKeys string) []cloudinit.UserParam {
+	if len(spec.Users) > 0 {
+		out := make([]cloudinit.UserParam, 0, len(spec.Users))
+		for _, u := range spec.Users {
+			out = append(out, cloudinit.UserParam{
+				Name:              u.Name,
+				UID:               u.UID,
+				GID:               u.GID,
+				Gecos:             u.Gecos,
+				Shell:             u.Shell,
+				PasswordHash:      u.PasswordHash,
+				SSHAuthorizedKeys: append([]string(nil), u.SSHAuthorizedKeys...),
+			})
+		}
+		return out
+	}
+	if strings.TrimSpace(spec.OSUser) == "" {
+		return nil
+	}
+	return []cloudinit.UserParam{{
+		Name:              spec.OSUser,
+		UID:               spec.OSUserUID,
+		GID:               spec.OSUserGID,
+		Gecos:             spec.OSUserGecos,
+		PasswordHash:      spec.OSPasswordHash,
+		SSHAuthorizedKeys: cloudinit.SSHKeyLines(spec.SSHAuthorizedKey, refKeys),
+	}}
 }
 
 // readInstallationBootstrap reads the bootstrap.yaml key of the installation
@@ -457,12 +511,78 @@ func copyStringMap(in map[string]string) map[string]string {
 	return out
 }
 
+// baselineLocalAccount is the login account the worker image ships. It is not
+// carried into a profile: the controller must never create or manage it.
+const baselineLocalAccount = "local"
+
+// validateGuestUsers checks the multi-account declaration: names, numeric ids
+// and values written into cloud-init are validated here so a bad profile gets
+// a clear refusal instead of a guest that cannot log in. Duplicate names and
+// pinned non-zero uid/gids are rejected: the ids are meant to identify one
+// account, and two accounts sharing an id defeats pinning.
+func validateGuestUsers(users []infrav1.LocalUserConfig) string {
+	names := make(map[string]int, len(users))
+	uids := make(map[int32]int, len(users))
+	gids := make(map[int32]int, len(users))
+	for i, u := range users {
+		p := fmt.Sprintf("spec.bootstrap.users[%d]", i)
+		if !validGroupName(u.Name) {
+			return fmt.Sprintf("%s.name: %q is not a valid login name", p, u.Name)
+		}
+		if u.Name == baselineLocalAccount {
+			return fmt.Sprintf("%s.name: %q is the image baseline account and must not be managed by a profile", p, u.Name)
+		}
+		if prev, dup := names[u.Name]; dup {
+			return fmt.Sprintf("%s.name: %q duplicates users[%d]", p, u.Name, prev)
+		}
+		names[u.Name] = i
+		if u.UID < 0 || u.GID < 0 {
+			return fmt.Sprintf("%s: uid and gid must not be negative", p)
+		}
+		if u.UID > 0 {
+			if prev, dup := uids[u.UID]; dup {
+				return fmt.Sprintf("%s.uid: %d duplicates users[%d]", p, u.UID, prev)
+			}
+			uids[u.UID] = i
+		}
+		if u.GID > 0 {
+			if prev, dup := gids[u.GID]; dup {
+				return fmt.Sprintf("%s.gid: %d duplicates users[%d]", p, u.GID, prev)
+			}
+			gids[u.GID] = i
+		}
+		if strings.ContainsAny(u.Gecos, "\r\n\"\\") {
+			return fmt.Sprintf("%s.gecos: %q contains a quote, backslash or newline", p, u.Gecos)
+		}
+		if u.Shell != "" {
+			if !strings.HasPrefix(u.Shell, "/") || strings.ContainsAny(u.Shell, " \t\r\n\"'\\") {
+				return fmt.Sprintf("%s.shell: %q is not an absolute shell path", p, u.Shell)
+			}
+		}
+		if u.PasswordHash != "" && strings.ContainsAny(u.PasswordHash, " \t\r\n'") {
+			return fmt.Sprintf("%s.passwordHash: hash must not contain whitespace or a single quote", p)
+		}
+		for j, key := range u.SSHAuthorizedKeys {
+			if strings.TrimSpace(key) == "" || strings.TrimSpace(key) != key || strings.ContainsAny(key, "\r\n") {
+				return fmt.Sprintf("%s.sshAuthorizedKeys[%d] must be one non-empty line", p, j)
+			}
+		}
+	}
+	return ""
+}
+
 // validateGuestPolicy rejects values that would produce a broken guest instead
 // of a clear message: a sysctl key that is not a kernel parameter name, a value
 // that would break out of the single-line file, an NTP server or a mirror
 // endpoint with whitespace. The rules are deliberately simple: everything here
 // is written into a shell-free file, so only the separators matter.
 func validateGuestPolicy(b infrav1.BootstrapConfig) string {
+	if strings.TrimSpace(b.OSUser) == baselineLocalAccount {
+		return fmt.Sprintf("spec.bootstrap.osUser: %q is the image baseline account and must not be managed by a profile", b.OSUser)
+	}
+	if msg := validateGuestUsers(b.Users); msg != "" {
+		return msg
+	}
 	for key, value := range b.Sysctls {
 		if !validSysctlKey(key) {
 			return fmt.Sprintf("spec.bootstrap.sysctls: %q is not a sysctl name (letters, digits, '.', '_', '-', '/')", key)

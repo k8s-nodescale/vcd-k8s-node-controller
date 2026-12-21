@@ -310,10 +310,54 @@ type RolloutPolicy struct {
 	ReadyTimeout metav1.Duration `json:"readyTimeout,omitempty"`
 }
 
+// LocalUserConfig is one local login account carried by a worker profile.
+// UID and GID are pinned so a controller-built worker creates the account with
+// the same numeric ids as the worker the profile was discovered from,
+// regardless of account creation order.
+type LocalUserConfig struct {
+	// Name is the local login name. Each name must be unique in users.
+	Name string `json:"name"`
+
+	// UID and GID pin the account's numeric ids. Zero lets cloud-init allocate
+	// them; non-zero values must be unique across users.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	UID int32 `json:"uid,omitempty"`
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	GID int32 `json:"gid,omitempty"`
+
+	// Gecos is the account's display name (the GECOS field).
+	// +optional
+	Gecos string `json:"gecos,omitempty"`
+
+	// Shell is the login shell. Empty uses /bin/bash.
+	// +optional
+	Shell string `json:"shell,omitempty"`
+
+	// PasswordHash is the /etc/shadow hash installed for the account.
+	// +optional
+	PasswordHash string `json:"passwordHash,omitempty"`
+
+	// SSHAuthorizedKeys are installed for the account, in order.
+	// +optional
+	SSHAuthorizedKeys []string `json:"sshAuthorizedKeys,omitempty"`
+}
+
 // BootstrapConfig carries the OS-level inputs for generated cloud-init.
 type BootstrapConfig struct {
 	OSUser         string `json:"osUser,omitempty"`
 	OSPasswordHash string `json:"osPasswordHash,omitempty"`
+
+	// Users is the complete list of local login accounts the worker must
+	// carry. When non-empty it replaces the legacy single-account fields
+	// (osUser, osUserUid, osUserGid, osUserGecos, osPasswordHash,
+	// sshAuthorizedKey and sshAuthorizedKeysRef), which are then ignored by the
+	// renderer. The legacy fields still describe the primary account for older
+	// controllers, so a profile may set both. When empty, the legacy fields
+	// describe the one account as before.
+	// +optional
+	Users []LocalUserConfig `json:"users,omitempty"`
 
 	// OSUserUID and OSUserGID pin the account's numeric ids. Zero lets the
 	// guest allocate the next free ones, which depends on the order in which

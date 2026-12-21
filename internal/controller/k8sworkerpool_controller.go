@@ -946,8 +946,8 @@ func (r *WorkerPoolReconciler) validateSpecFor(ctx context.Context, pool *infrav
 	switch {
 	case strings.TrimSpace(pool.Spec.NamePrefix) == "":
 		return "spec.namePrefix is required"
-	case strings.TrimSpace(spec.OSUser) == "":
-		return "spec.bootstrap.osUser is required"
+	case strings.TrimSpace(spec.OSUser) == "" && len(spec.Users) == 0:
+		return "spec.bootstrap.osUser or spec.bootstrap.users is required"
 	case strings.TrimSpace(spec.K8sMinorRepo) == "":
 		return "spec.bootstrap.k8sMinorRepo is required"
 	case strings.TrimSpace(pool.Spec.Flavor.Template) == "":
@@ -1371,6 +1371,7 @@ func (r *WorkerPoolReconciler) createWorker(ctx context.Context, pool *infrav1.K
 		NICName:                guest.NICName,
 		DNSServersJSON:         string(dnsJSON),
 		DNSServersLine:         strings.Join(guest.DNS, " "),
+		Users:                  guest.Users,
 		OSUser:                 guest.OSUser,
 		OSPasswordHash:         guest.OSPasswordHash,
 		OSUserUID:              guest.OSUserUID,

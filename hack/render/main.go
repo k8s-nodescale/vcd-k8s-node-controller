@@ -28,6 +28,16 @@ type diskSpec struct {
 	RsyncExcludes []string `json:"rsyncExcludes"`
 }
 
+type userSpec struct {
+	Name              string   `json:"name"`
+	UID               int32    `json:"uid"`
+	GID               int32    `json:"gid"`
+	Gecos             string   `json:"gecos"`
+	Shell             string   `json:"shell"`
+	PasswordHash      string   `json:"passwordHash"`
+	SSHAuthorizedKeys []string `json:"sshAuthorizedKeys"`
+}
+
 type nodeSpec struct {
 	NodeName         string     `json:"nodeName"`
 	NodeIP           string     `json:"nodeIP"`
@@ -38,6 +48,7 @@ type nodeSpec struct {
 	OSUser           string     `json:"osUser"`
 	OSPasswordHash   string     `json:"osPasswordHash"`
 	SSHAuthorizedKey string     `json:"sshAuthorizedKey"`
+	Users            []userSpec `json:"users"`
 	K8sVersion       string     `json:"k8sVersion"`
 	K8sMinorRepo     string     `json:"k8sMinorRepo"`
 	JoinEndpoint     string     `json:"joinEndpoint"`
@@ -83,6 +94,13 @@ func main() {
 		K8sMinorRepo:      s.K8sMinorRepo,
 		JoinEndpoint:      s.JoinEndpoint,
 		JoinCommand:       join,
+	}
+	for _, u := range s.Users {
+		p.Users = append(p.Users, cloudinit.UserParam{
+			Name: u.Name, UID: u.UID, GID: u.GID, Gecos: u.Gecos,
+			Shell: u.Shell, PasswordHash: u.PasswordHash,
+			SSHAuthorizedKeys: append([]string(nil), u.SSHAuthorizedKeys...),
+		})
 	}
 	for _, d := range s.Disks {
 		p.Disks = append(p.Disks, cloudinit.DiskParam{
