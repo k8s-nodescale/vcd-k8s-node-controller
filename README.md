@@ -1497,3 +1497,49 @@ Additional safety rules:
   Kyverno admission policy from
   [`docs/kyverno-admission-policy.md`](docs/kyverno-admission-policy.md), and
   restrict update/patch/delete RBAC to a break-glass group.
+
+<a id="faq"></a>
+
+## FAQ
+
+<a id="drifts-handling"></a>
+
+<details>
+<summary><b>DRIFTS_HANDLING: worker compute drift (scenario)</b></summary>
+
+When a worker VM's actual shape differs from `spec.flavor`, the controller
+compares the observed vSphere values (`cpus`, `memoryMB`, `osDiskGB`, data
+disks, `template`, `coresPerSocket`) with the spec on the next reconcile. This
+is **flavor drift**, not `ProfileDrift` (which only tracks profile/revision
+changes).
+
+Indicators: 🟢 no automatic action / no destructive change · 🟡 action in
+progress / pause / in-place resize · 🔴 recreate — the VM is replaced and its
+disk data is lost.
+
+| Scenario (worker vs `spec.flavor`) | Detected as | Manual policy (default) — Actions<br>`K8sWorkerPool {spec.rollout.strategy = Manual}` | Rolling policy — Actions<br>`K8sWorkerPool {spec.rollout.strategy = Rolling}` | Impact / notes |
+|---|---|---|---|---|
+| Fewer vCPU / less RAM / smaller OS or data disk; same `coresPerSocket` | `grow` | 🟢 No action until the Node has annotation `k8s-nodescale.github.io/resize=allow` | 🟡 Automatic batch resize in place: cordon → drain → wait volumes → power off → resize → verify shape → power on → wait Ready → uncordon | Disks and data preserved. Capacity preflight can queue the roll before draining if capacity is short. |
+| More vCPU / more RAM / bigger disk than spec, or grow + shrink mixed | `shrink` / `mixed` | 🟢 No action until the Node has annotation `k8s-nodescale.github.io/resize=allow` | 🔴 Automatic recreate: drain → delete Node and VM → create a new VM with the same slot name/IP and target shape → boot and join | Data on the VM's disks does not survive. No extra capacity needed because the old VM is deleted first. |
+| Same vCPUs, different `coresPerSocket` (e.g. 6/3 vs 6/2) | `topology` | 🟢 No action until the Node has annotation `k8s-nodescale.github.io/resize=allow` | 🔴 Automatic recreate | CPU topology is part of the worker shape and is not treated as an in-place resize; disks are lost. |
+| Different template | `template` | 🟢 No action until the Node has annotation `k8s-nodescale.github.io/resize=allow` | 🔴 Automatic recreate | Different OS image; disks are lost. |
+| Platform disk is bigger than spec | `disk-shrink` guard | 🟢 Refused — no automatic action | 🟢 Refused — no automatic action | Pool reports `DiskLargerThanSpec` and waits: raise `spec.flavor` to match, or shrink the disk manually. The controller never auto-recreates to fix this. |
+| A rollout step fails (for any of the above) | failure | 🟡 Pauses only the opted-in worker; failed worker stays `Resizing/Failed` and out of service | 🟡 Pauses the whole roll (`RolloutPhasePaused`); no further workers are drained while `pauseOnFailure=true` | Fix the cause or remove the failed worker with `spec.scaleDown.deleteWorkers`; `deleteWorkers` works through a paused roll. |
+
+**Policy settings that control drift handling**
+
+| Policy setting | Default | Effect on drift handling |
+|---|---|---|
+| `spec.rollout.strategy` | `Manual` | `Manual`: only workers with Node annotation `k8s-nodescale.github.io/resize=allow` are changed. `Rolling`: automatically fixes every worker whose shape differs from `spec.flavor`. |
+| `spec.rollout.maxUnavailable` | `1` | Maximum number of workers out of service / changing at once during a rollout. |
+| `spec.rollout.order` | `Descending` | Order in which workers are rolled: highest ordinal first by default, so `wrk-01` moves last. |
+| `spec.rollout.pauseOnFailure` | `true` | When true, one failed worker pauses the whole roll and prevents draining the next healthy worker. When false, the roll continues with the next eligible worker. |
+| `spec.capacity.preflight` | `true` | For an in-place grow, checks free CPU/RAM/disk before draining; if insufficient, the roll becomes `Queued` and the worker stays untouched. Recreate does not need extra capacity. |
+| `spec.profileReconcile.allow` | `false` | Not used for compute drift: it controls whether workers from another profile revision are replaced. Changing compute shape does not change `ProfileDrift`. |
+| `spec.reconciliation.policy` | `Notify` | Does not repair compute drift. `AutoHeal` handles a missing VM outside the flavor rollout; `Notify` only reports it. |
+| `spec.scaleDown.deleteWorkers` | empty | Operator escape hatch: removes a named worker (including a failed/drifted one); can be used while a rollout is paused. |
+
+Under `Manual`, the observed shape still appears in `status.nodes[].flavor`,
+but the controller changes nothing until you add the annotation.
+
+</details>
