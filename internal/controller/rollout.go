@@ -344,10 +344,11 @@ func (r *WorkerPoolReconciler) reconcileRollout(ctx context.Context, pool *infra
 	logger := log.FromContext(ctx)
 
 	target := &infrav1.FlavorStatus{
-		CPUs:     pool.Spec.Flavor.CPUs,
-		MemoryMB: pool.Spec.Flavor.MemoryMB,
-		OSDiskGB: pool.Spec.Flavor.OSDiskGB,
-		Template: pool.Spec.Flavor.Template,
+		CPUs:           pool.Spec.Flavor.CPUs,
+		MemoryMB:       pool.Spec.Flavor.MemoryMB,
+		OSDiskGB:       pool.Spec.Flavor.OSDiskGB,
+		Template:       pool.Spec.Flavor.Template,
+		CoresPerSocket: pool.Spec.Flavor.CoresPerSocket,
 	}
 	for _, d := range pool.Spec.Flavor.Disks {
 		target.Disks = append(target.Disks, infrav1.DiskStatus{

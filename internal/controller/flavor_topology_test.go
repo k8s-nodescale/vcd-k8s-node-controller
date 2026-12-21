@@ -65,3 +65,38 @@ func TestFlavorOfCarriesTheReportedTopology(t *testing.T) {
 		t.Fatalf("flavorOf coresPerSocket = %d, want 4", f.CoresPerSocket)
 	}
 }
+
+// A topology change under spec.flavor must reach the rollout target: without
+// it the controller compares 6/3 against 8/4 as a plain CPU grow and sends an
+// invalid numCoresPerSocket to vSphere instead of recreating the worker.
+func TestRolloutTargetCarriesCoresPerSocket(t *testing.T) {
+	pool := testPool(1)
+	fc := &fakeCloud{}
+	fk := &fakeKube{nodes: readyNodes("pool-wrk-01")}
+	r := newTestReconciler(t, fc, fk, pool)
+
+	reconcileOnce(t, r, pool)
+	// Give the worker a real 6 vCPU / 3 cores-per-socket topology.
+	fc.vms[0].CPU = 6
+	fc.vms[0].CoresPerSocket = 3
+	updateSpec(t, r, pool, func(p *infrav1.K8sWorkerPool) {
+		p.Spec.Flavor.CPUs = 8
+		p.Spec.Flavor.CoresPerSocket = 4
+	})
+	// Reconcile once so the observed topology is written into status, then a
+	// second pass drives the rollout with the 8/4 target.
+	reconcileOnce(t, r, pool)
+	reconcileOnce(t, r, pool)
+
+	got := getPool(t, r, pool)
+	if got.Status.Rollout.TargetFlavor == nil || got.Status.Rollout.TargetFlavor.CoresPerSocket != 4 {
+		t.Fatalf("rollout target = %#v, want coresPerSocket 4", got.Status.Rollout.TargetFlavor)
+	}
+	n := nodeByName(got, "pool-wrk-01")
+	if n == nil || n.Resize == nil || !n.Resize.Recreate {
+		t.Fatalf("pool-wrk-01 = %#v, want a recreate for the topology change", n)
+	}
+	if len(fc.resizes) != 0 {
+		t.Fatalf("resized %v, want no in-place resize for a topology change", fc.resizes)
+	}
+}
