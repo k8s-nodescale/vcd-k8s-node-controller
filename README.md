@@ -1615,15 +1615,44 @@ Indicators: 🟢 no automatic action / safe refusal · 🟡 action in progress /
 
 </details>
 
+<a id="ip-plan-parameters"></a>
+
+<details>
+<summary><b>IP_PLAN: parameters and how to set them</b></summary>
+
+`spec.ipPlan` describes the cluster subnet layout. The controller uses it to
+reserve infrastructure addresses and to choose the pool's worker addresses.
+All positive offsets are relative to the CIDR network base and are shifted by
+`vmIPOffset` (`absolute = vmIPOffset + offset`); negative offsets count from the
+end of the prefix and are not shifted.
+
+| Parameter | Meaning / how to set it |
+|---|---|
+| `cidr` | IPv4 subnet for the cluster (e.g. `192.168.10.0/24`). All addresses below are inside it. |
+| `gateway` | Optional worker default gateway. Empty means the first host (`network + 1`). Must be inside `cidr`, outside the worker window, and is not shifted by `vmIPOffset`. |
+| `vmIPOffset` | Number of addresses skipped at the start of the subnet before the VM range begins (Terraform `vm_ip_offset`). `>= 0`; default `0`. It shifts all positive named offsets. |
+| `dvmOffset` | Deployment/bootstrap VM address offset. Reserved so no worker gets it; `0` if there is no DVM. |
+| `mNodeOffset` | First control-plane master offset. Reserved together with `masterCount`; the pool does not manage masters. |
+| `masterCount` | Number of master addresses reserved from `mNodeOffset`; `0` if not applicable. |
+| `lbNodeOffset` | First load-balancer VM offset. Reserved together with `lbNodeCount`; `0` if none. |
+| `lbNodeCount` | Number of load-balancer VM addresses reserved from `lbNodeOffset`; `0` or `1` means only the first. |
+| `kubeapiLB` | Kubernetes API load-balancer VIP offset. Reserved and never given to a worker. |
+| `ingressLB` | Ingress load-balancer VIP offset. Reserved; `0` when not used. |
+| `wNodeOffset` | Offset of the first worker slot relative to the shifted VM range: `start = vmIPOffset + wNodeOffset`. |
+| `nodeCount` | Number of worker addresses in this pool's window (`start .. start + nodeCount - 1`). Reserves the window; the pool fails instead of borrowing outside it. Default `10`, minimum `1`. |
+| `reserved` | Extra individual IPv4 addresses to skip (not a range/CIDR), e.g. ingress status IP or other VIPs inside the window. |
+
+</details>
+
 <a id="ip-plan-second-pool"></a>
 
 <details>
-<summary><b>IP_PLAN: worker address windows and a second pool in the same CIDR</b></summary>
+<summary><b>IP_PLAN: creating an additional worker pool in the same CIDR</b></summary>
 
-Each `K8sWorkerPool` owns a worker window inside `spec.ipPlan.cidr`:
+Each `K8sWorkerPool` owns a worker window inside its `spec.ipPlan.cidr`:
 
 ```text
-start offset    = vmIPOffset + wNodeOffset   # negative offsets count from the end
+start offset    = vmIPOffset + wNodeOffset
 end offset      = start offset + nodeCount - 1
 first worker IP = CIDR network address + start offset
 ```
