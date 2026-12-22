@@ -153,27 +153,37 @@ The chart creates no Secrets. With the UI enabled and `ui.auth.enabled=true`
 | `nodescale-ui-initial-passwords` (or `ui.auth.initialPasswordsSecretName`) | `passwords` | the same account passwords, plaintext, for the owner to read once |
 
 ```bash
+# Generate both passwords once; the hashes and the plaintext note must use the same values.
+ADMIN_PASSWORD="$(openssl rand -base64 18)"
+VIEWER_PASSWORD="$(openssl rand -base64 18)"
+ADMIN_HASH="$(htpasswd -nbB admin "$ADMIN_PASSWORD" | cut -d: -f2)"
+VIEWER_HASH="$(htpasswd -nbB viewer "$VIEWER_PASSWORD" | cut -d: -f2)"
+
+# Hash-only login file read by the UI auth sidecar (admins can change pools, viewers are read-only).
 cat > users.yaml <<EOF
 admins:
   - username: admin
-    passwordHash: "$(htpasswd -nB admin | cut -d: -f2)"
+    passwordHash: "$ADMIN_HASH"
 viewers:
   - username: viewer
-    passwordHash: "$(htpasswd -nB viewer | cut -d: -f2)"
+    passwordHash: "$VIEWER_HASH"
 EOF
 
+# UI login accounts (bcrypt hashes); this is the Secret the UI authenticates against.
 kubectl -n nodescale-system create secret generic nodescale-ui-auth \
   --from-file=users.yaml=users.yaml \
   --dry-run=client -o yaml | kubectl apply -f -
 
+# One-time plaintext copy of the same passwords for the owner; not read by the UI.
 kubectl -n nodescale-system create secret generic nodescale-ui-initial-passwords \
-  --from-literal=passwords='admin: <admin-password>
-viewer: <viewer-password>' \
+  --from-literal=passwords="admin: ${ADMIN_PASSWORD}
+viewer: ${VIEWER_PASSWORD}" \
   --dry-run=client -o yaml | kubectl apply -f -
 
-# read once, then delete; nothing reads it and no upgrade recreates it
+# Read the one-time plaintext passwords (record them before deleting the Secret).
 kubectl -n nodescale-system get secret nodescale-ui-initial-passwords \
   -o jsonpath='{.data.passwords}' | base64 -d
+# Remove the plaintext Secret after recording the passwords; nothing reads it and no upgrade recreates it.
 kubectl -n nodescale-system delete secret nodescale-ui-initial-passwords
 ```
 
@@ -358,23 +368,38 @@ Same two Secrets as the vCD case (`nodescale-ui-auth` with key `users.yaml`, and
 `nodescale-ui-initial-passwords` with key `passwords`):
 
 ```bash
+# Generate both passwords once; the hashes and the plaintext note must use the same values.
+ADMIN_PASSWORD="$(openssl rand -base64 18)"
+VIEWER_PASSWORD="$(openssl rand -base64 18)"
+ADMIN_HASH="$(htpasswd -nbB admin "$ADMIN_PASSWORD" | cut -d: -f2)"
+VIEWER_HASH="$(htpasswd -nbB viewer "$VIEWER_PASSWORD" | cut -d: -f2)"
+
+# Hash-only login file read by the UI auth sidecar (admins can change pools, viewers are read-only).
 cat > users.yaml <<EOF
 admins:
   - username: admin
-    passwordHash: "$(htpasswd -nB admin | cut -d: -f2)"
+    passwordHash: "$ADMIN_HASH"
 viewers:
   - username: viewer
-    passwordHash: "$(htpasswd -nB viewer | cut -d: -f2)"
+    passwordHash: "$VIEWER_HASH"
 EOF
 
+# UI login accounts (bcrypt hashes); this is the Secret the UI authenticates against.
 kubectl -n nodescale-system create secret generic nodescale-ui-auth \
   --from-file=users.yaml=users.yaml \
   --dry-run=client -o yaml | kubectl apply -f -
 
+# One-time plaintext copy of the same passwords for the owner; not read by the UI.
 kubectl -n nodescale-system create secret generic nodescale-ui-initial-passwords \
-  --from-literal=passwords='admin: <admin-password>
-viewer: <viewer-password>' \
+  --from-literal=passwords="admin: ${ADMIN_PASSWORD}
+viewer: ${VIEWER_PASSWORD}" \
   --dry-run=client -o yaml | kubectl apply -f -
+
+# Read the one-time plaintext passwords (record them before deleting the Secret).
+kubectl -n nodescale-system get secret nodescale-ui-initial-passwords \
+  -o jsonpath='{.data.passwords}' | base64 -d
+# Remove the plaintext Secret after recording the passwords; nothing reads it and no upgrade recreates it.
+kubectl -n nodescale-system delete secret nodescale-ui-initial-passwords
 ```
 
 **4. Guest bootstrap artifacts (optional)**
@@ -1025,27 +1050,37 @@ verify access, see "Enable the management UI and expose it outside the cluster".
 **1. Create the UI Secrets (the chart creates none)**
 
 ```bash
-cat > users.yaml <<'EOF'
+# Generate both passwords once; the hashes and the plaintext note must use the same values.
+ADMIN_PASSWORD="$(openssl rand -base64 18)"
+VIEWER_PASSWORD="$(openssl rand -base64 18)"
+ADMIN_HASH="$(htpasswd -nbB admin "$ADMIN_PASSWORD" | cut -d: -f2)"
+VIEWER_HASH="$(htpasswd -nbB viewer "$VIEWER_PASSWORD" | cut -d: -f2)"
+
+# Hash-only login file read by the UI auth sidecar (admins can change pools, viewers are read-only).
+cat > users.yaml <<EOF
 admins:
   - username: admin
-    passwordHash: "$(htpasswd -nB admin | cut -d: -f2)"
+    passwordHash: "$ADMIN_HASH"
 viewers:
   - username: viewer
-    passwordHash: "$(htpasswd -nB viewer | cut -d: -f2)"
+    passwordHash: "$VIEWER_HASH"
 EOF
 
+# UI login accounts (bcrypt hashes); this is the Secret the UI authenticates against.
 kubectl -n nodescale-system create secret generic nodescale-ui-auth \
   --from-file=users.yaml=users.yaml \
   --dry-run=client -o yaml | kubectl apply -f -
 
+# One-time plaintext copy of the same passwords for the owner; not read by the UI.
 kubectl -n nodescale-system create secret generic nodescale-ui-initial-passwords \
-  --from-literal=passwords='admin: <admin-password>
-viewer: <viewer-password>' \
+  --from-literal=passwords="admin: ${ADMIN_PASSWORD}
+viewer: ${VIEWER_PASSWORD}" \
   --dry-run=client -o yaml | kubectl apply -f -
 
-# read once, then delete
+# Read the one-time plaintext passwords (record them before deleting the Secret).
 kubectl -n nodescale-system get secret nodescale-ui-initial-passwords \
   -o jsonpath='{.data.passwords}' | base64 -d
+# Remove the plaintext Secret after recording the passwords; nothing reads it and no upgrade recreates it.
 kubectl -n nodescale-system delete secret nodescale-ui-initial-passwords
 ```
 

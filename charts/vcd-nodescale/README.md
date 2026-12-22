@@ -32,23 +32,31 @@ A platform credential Secret is needed as well: `vcd.existingSecret`
 ```bash
 NS=nodescale-system
 
-# the two accounts, hashes only
+# Generate both passwords once; the hashes and the plaintext note must use the same values.
+ADMIN_PASSWORD="$(openssl rand -base64 18)"
+VIEWER_PASSWORD="$(openssl rand -base64 18)"
+ADMIN_HASH="$(htpasswd -nbB admin "$ADMIN_PASSWORD" | cut -d: -f2)"
+VIEWER_HASH="$(htpasswd -nbB viewer "$VIEWER_PASSWORD" | cut -d: -f2)"
+
+# Hash-only login file read by the UI auth sidecar (admins can change pools, viewers are read-only).
 cat > users.yaml <<EOF
 admins:
   - username: admin
-    passwordHash: "$(htpasswd -nB admin | cut -d: -f2)"
+    passwordHash: "$ADMIN_HASH"
 viewers:
   - username: viewer
-    passwordHash: "$(htpasswd -nB viewer | cut -d: -f2)"
+    passwordHash: "$VIEWER_HASH"
 EOF
+
+# UI login accounts (bcrypt hashes); this is the Secret the UI authenticates against.
 kubectl -n $NS create secret generic nodescale-ui-auth --from-file=users.yaml=users.yaml
 
-# the same passwords once, for the owner
+# One-time plaintext copy of the same passwords for the owner; not read by the UI.
 kubectl -n $NS create secret generic nodescale-ui-initial-passwords \
-  --from-literal=passwords="admin: <admin-password>
-viewer: <viewer-password>"
+  --from-literal=passwords="admin: ${ADMIN_PASSWORD}
+viewer: ${VIEWER_PASSWORD}"
 
-# the platform account
+# Platform credentials used by the controller to clone/resize worker VMs.
 kubectl -n $NS create secret generic vcd-credentials \
   --from-literal=url=https://vcd.example.com/api \
   --from-literal=user=svc-node-controller \
@@ -62,7 +70,9 @@ Read the passwords once, then delete that Secret whenever you like — nothing
 reads it and no upgrade recreates it:
 
 ```bash
+# Read the one-time plaintext passwords (record them before deleting the Secret).
 kubectl -n $NS get secret nodescale-ui-initial-passwords -o jsonpath='{.data.passwords}' | base64 -d
+# Remove the plaintext Secret after recording the passwords; nothing reads it and no upgrade recreates it.
 kubectl -n $NS delete secret nodescale-ui-initial-passwords
 ```
 
