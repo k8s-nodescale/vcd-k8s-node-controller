@@ -1614,3 +1614,75 @@ Indicators: 🟢 no automatic action / safe refusal · 🟡 action in progress /
 | `spec.rollout.strategy` | `Manual` | Controls compute/flavor rollouts only. Neither `Manual` nor `Rolling` replaces profile-drifted workers automatically; both require `spec.profileReconcile.allow=true` plus the matching annotation. |
 
 </details>
+
+<a id="ip-plan-second-pool"></a>
+
+<details>
+<summary><b>IP_PLAN: worker address windows and a second pool in the same CIDR</b></summary>
+
+Each `K8sWorkerPool` owns a worker window inside `spec.ipPlan.cidr`:
+
+```text
+start offset    = vmIPOffset + wNodeOffset   # negative offsets count from the end
+end offset      = start offset + nodeCount - 1
+first worker IP = CIDR network address + start offset
+```
+
+- `nodeCount` reserves the window for the pool.
+- `reserved[]` only skips individual infrastructure/VIP addresses; it is not a range.
+- Two pools may share one CIDR if their windows do not overlap.
+- Keep the same `vmIPOffset` and copy the other `ipPlan` offsets from the first
+  pool; use a different `namePrefix`. The same `profileRef` is supported.
+- Add infrastructure/VIP addresses inside a window to `reserved[]` in both pools.
+
+### Example 1 — first pool has `vmIPOffset: 0`
+
+CIDR `192.168.10.0/24` (network `.0`).
+
+```yaml
+# first pool
+ipPlan:
+  cidr: 192.168.10.0/24
+  vmIPOffset: 0
+  wNodeOffset: 10   # 0 + 10 = offset 10 -> .10
+  nodeCount: 4      # offsets 10..13 -> .10-.13
+```
+
+```yaml
+# second pool
+ipPlan:
+  cidr: 192.168.10.0/24
+  vmIPOffset: 0
+  wNodeOffset: 14   # 0 + 14 = offset 14 -> .14
+  nodeCount: 4      # offsets 14..17 -> .14-.17
+```
+
+### Example 2 — first pool has `vmIPOffset: 32`
+
+CIDR `192.168.10.0/24` (network `.0`).
+
+```yaml
+# first pool
+ipPlan:
+  cidr: 192.168.10.0/24
+  vmIPOffset: 32
+  wNodeOffset: 10   # 32 + 10 = offset 42 -> .42
+  nodeCount: 10     # offsets 42..51 -> .42-.51
+```
+
+Next free absolute offset is `52`. For the second pool subtract the same
+`vmIPOffset`:
+
+```yaml
+# second pool
+ipPlan:
+  cidr: 192.168.10.0/24
+  vmIPOffset: 32
+  wNodeOffset: 20   # 32 + 20 = offset 52 -> .52
+  nodeCount: 10     # offsets 52..61 -> .52-.61
+```
+
+If offset `52` is reserved for infrastructure, add `192.168.10.52` to
+`reserved[]` and start at `wNodeOffset: 21` (absolute offset `53`).
+
+</details>
